@@ -1,8 +1,8 @@
 {
   "name": "dsh-web-connect",
   "type": "module",
-  "version": "1.1.0",
-  "description": "Password-protected HTTPS LAN access with quick-connect phone icon for DeepSeek Harness Desktop",
+  "version": "2.0.0",
+  "description": "Open the running DeepSeek Harness interface to the local network on a random or fixed port; sign-in stays native",
   "engines": {
     "node": ">=20",
     "dsh": "^0.3.0-rc.1"
@@ -10,28 +10,26 @@
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
-    "lan",
-    "https",
-    "mobile",
-    "qrcode"
+    "remote-connection",
+    "lan"
   ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./icon": "./icon.svg",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "forward.js",
     "client.js",
-    "gateway.js",
-    "certificate.js",
-    "qrcode.mjs",
+    "THIRD_PARTY_NOTICES.md",
+    "check-lan.mjs",
     "icon.svg",
     "locale/*.json",
     "cordis.patch.yml",
-    "README.md",
-    "THIRD_PARTY_NOTICES.md"
+    "README.md"
   ],
   "dsh": {
     "bundle": {
@@ -39,8 +37,9 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-remote-connection",
         "@deepseek-ai/dsh-client-ui-settings-general",
         "@deepseek-ai/dsh-client-ui-sidebar"
       ]
@@ -56,6 +55,7 @@
   },
   "license": "MIT",
   "scripts": {
-    "test": "node check-lan.mjs"
+    "build": "node build-client.mjs",
+    "test": "node build-client.mjs --check && node --check client.js && node check-lan.mjs"
   }
 }

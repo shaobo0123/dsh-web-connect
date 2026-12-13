@@ -1,4 +1,4 @@
-`qrcode.mjs` is from [qrcode-generator 2.0.4](https://www.npmjs.com/package/qrcode-generator/v/2.0.4).
+qrcode-generator 2.0.4 — https://www.npmjs.com/package/qrcode-generator/v/2.0.4
 
 MIT License
 
