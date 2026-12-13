@@ -1,7 +1,7 @@
 {
   "name": "dsh-web-connect",
   "type": "module",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Open the running DeepSeek Harness interface to the local network on a random or fixed port; sign-in stays native",
   "engines": {
     "node": ">=20",

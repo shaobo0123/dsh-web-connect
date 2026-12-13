@@ -1,6 +1,7 @@
 import http from 'node:http'
 import os from 'node:os'
 import { isIPv4 } from 'node:net'
+import { timingSafeEqual } from 'node:crypto'
 
 /** Marks a request that arrived through this forwarder, so local-only routes never treat it as loopback. */
 export const FORWARD_MARK = 'x-web-connect-forwarded'
@@ -30,14 +31,17 @@ export function selectHosts(list, selection = 'auto') {
 
 const PASS = /^(?:accept(?:-.*)?|content-type|content-length|user-agent|if-.*|range|cache-control|x-requested-with|upgrade|sec-.*)$/i
 
-export async function startListeners({ target, lanHosts = [], port }) {
+/** Cookie the fixed key is exchanged for; the upstream verifies it like any credential. */
+export const KEY_COOKIE = 'dsh_web_connect_key'
+
+export async function startListeners({ target, lanHosts = [], port, token }) {
   // Port 0 asks the OS for a free port; the bound value is reported back so the
   // panel can show the address that actually exists.
   const local = await startForward({ target, host: '127.0.0.1', port })
   const servers = [local]
   const close = () => Promise.all(servers.map(server => server.close()))
   try {
-    for (const host of new Set(lanHosts)) servers.push(await startForward({ target, host, port: local.port }))
+    for (const host of new Set(lanHosts)) servers.push(await startForward({ target, host, port: local.port, token }))
     return {
       port: local.port, proxyUrl: local.origin, lanUrl: servers[1] ? `${servers[1].origin}/` : '',
       bound: servers.map(server => server.host), close,
@@ -54,12 +58,16 @@ export async function startListeners({ target, lanHosts = [], port }) {
  * Host and Origin are rewritten to the upstream authority so its own source
  * policy applies, and redirects back to that authority are mapped to the LAN URL.
  */
-export function startForward({ target, host, port }) {
+export function startForward({ target, host, port, token }) {
   const upstream = new URL(target)
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1') throw Error('target')
   const sockets = new Set()
   let closed = false
   let lanOrigin = ''
+  const matches = value => {
+    if (!token || typeof value !== 'string' || value.length !== token.length) return false
+    return timingSafeEqual(Buffer.from(value), Buffer.from(token))
+  }
 
   function rewrite(value) {
     if (value === upstream.origin) return '/'
@@ -83,7 +91,8 @@ export function startForward({ target, host, port }) {
       if (key !== 'host' && key !== 'origin' && PASS.test(key)) headers[key] = value
     }
     headers.host = upstream.host
-    const cookies = req.headers.cookie?.split(';').map(c => c.trim()).filter(c => /^dsh-(auth|remote)-[\w-]{43}=/.test(c))
+    const cookies = req.headers.cookie?.split(';').map(c => c.trim())
+      .filter(c => /^dsh-(auth|remote)-[\w-]{43}=/.test(c) || c.startsWith(`${KEY_COOKIE}=`))
     if (cookies?.length) headers.cookie = cookies.join('; ')
     headers[FORWARD_MARK] = '1'
     if (req.headers.origin) headers.origin = upstream.origin
@@ -103,6 +112,19 @@ export function startForward({ target, host, port }) {
   const server = http.createServer((req, res) => {
     if (closed) { res.writeHead(503).end(); return }
     if (!allowed(req)) { res.writeHead(403).end(); return }
+    const url = new URL(req.url, 'http://forward.invalid')
+    if (url.searchParams.has('key')) {
+      if (!matches(url.searchParams.get('key'))) { res.writeHead(403).end(); return }
+      url.searchParams.delete('key')
+      res.writeHead(303, {
+        location: url.pathname + url.search,
+        'set-cookie': `${KEY_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      })
+      res.end()
+      return
+    }
     const up = http.request({
       hostname: '127.0.0.1', port: upstream.port, path: req.url, method: req.method,
       headers: outbound(req, false), agent: false,

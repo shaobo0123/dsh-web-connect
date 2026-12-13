@@ -157,18 +157,13 @@ window.__ModuleLoader__.load({
       return url;
     }
 
-    async function officialLink(base) {
-      const service = globalThis.__webConnectRemote;
-      if (!service?.loginUrl) throw Error('unavailable');
-      const result = await service.loginUrl();
-      if (!result?.ok) throw Error('unavailable');
-      const tokens = new URL(result.value).searchParams.getAll('token');
-      if (tokens.length !== 1 || !tokens[0]) throw Error('unavailable');
-      base.searchParams.set('token', tokens[0]);
+    function forwardLink(base, key) {
+      if (!key) throw Error('unavailable');
+      base.searchParams.set('key', key);
       return base.href;
     }
 
-    function PrefixPicker({ state, running, busy, note, port, setPort }) {
+    function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions }) {
       const [draftChoice, setChoice] = useState(null);
       const [custom, setCustom] = useState('');
       const lan = running ? (state.lanUrl ? new URL(state.lanUrl).hostname : '') : state.lanIp;
@@ -202,12 +197,11 @@ window.__ModuleLoader__.load({
           return note(txt('前缀需为 HTTP 或 HTTPS 地址，不含账号、参数或片段。', 'Use an HTTP(S) address without credentials, query or fragment.'));
         }
         if (!base.port && selected !== 'custom') base.port = String(state.port || state.savedPort || '');
-        const carry = signed.forward;
         const id = ++token.current;
         note('');
         setLoading(true);
         try {
-          const link = carry ? await officialLink(base) : base.href;
+          const link = forwardLink(base, state.key);
           if (id !== token.current) return;
           if (showQr) {
             const code = localQR(0, 'M');
@@ -217,12 +211,10 @@ window.__ModuleLoader__.load({
           } else {
             await navigator.clipboard.writeText(link);
             if (id !== token.current) return;
-            note(carry ? txt('已复制登录链接。', 'Login link copied.') : txt('已复制地址，不含令牌。', 'Address copied without token.'));
+            note(txt('已复制登录链接。', 'Login link copied.'));
           }
         } catch {
-          if (id === token.current) note(carry
-            ? txt('读取官方登录链接失败。', 'Could not read the official login link.')
-            : txt('复制地址失败。', 'Could not copy the address.'));
+          if (id === token.current) note(txt('生成失败，请检查固定密钥和剪贴板权限。', 'Could not build the link.'));
         } finally {
           if (id === token.current) setLoading(false);
         }
@@ -255,24 +247,20 @@ window.__ModuleLoader__.load({
           autoComplete: 'off', spellCheck: false, maxLength: 512, value: custom,
           onChange: e => { reset(); setCustom(e.target.value); },
         }),
-        h('div', { style: field },
-          h('span', { style: hint }, txt('链接与二维码携带令牌', 'Include token in link and QR')),
-          h(Switch, {
-            label: txt('链接与二维码携带令牌', 'Include token in link and QR'),
-            checked: signed.forward, disabled: busy,
-            onToggle: () => { reset(); signed.forward = !signed.forward; publish(); },
-          })),
-        h('div', { style: row },
+        h('div', { style: { ...field, ...actions } },
+          h('span', { style: hint }, txt('固定密钥', 'Fixed key')),
+          h('span', { style: row },
+            h('span', { style: mono }, state.key ? `${state.key.slice(0, 8)}…` : '—'),
+            h(ActionButton, { disabled: busy, onClick: changeKey }, txt('更换密钥', 'New key')))),
+        h('div', { style: { ...row, ...actions } },
           h(ActionButton, { variant: 'primary', disabled: !running || busy || loading, onClick: () => run(false) },
-            signed.forward ? txt('复制登录链接', 'Copy login link') : txt('复制地址', 'Copy address')),
+            txt('复制登录链接', 'Copy login link')),
           h(ActionButton, { disabled: !running || busy || loading, onClick: () => run(true) }, image ? txt('隐藏二维码', 'Hide QR') : txt('生成二维码', 'Generate QR'))),
         image && h('img', {
           src: image, alt: txt('登录二维码', 'Login QR'),
           style: { width: 224, maxWidth: '100%', margin: 'auto', background: '#fff', imageRendering: 'pixelated' },
         }),
-        h('p', { style: hint }, signed.forward
-          ? txt('链接与二维码含所有者令牌，请勿分享。', 'Links and QR codes grant owner access. Keep them private.')
-          : txt('不含令牌，打开后需要先登录。', 'No token: signing in is still required.')));
+        h('p', { style: hint }, txt('链接与二维码含固定密钥，重启后仍有效，请勿分享。', 'Links and QR codes carry a reusable key. Keep them private.')));
     }
 
     function Panel({ flush = false }) {
@@ -292,6 +280,10 @@ window.__ModuleLoader__.load({
       const canToggleOfficial = Boolean(officialRow && pluginApi?.setPluginEnabled);
       const forwardEnabled = officialOn;
       const forwardLocked = busy || !forwardEnabled;
+      const dimmed = enabled => ({
+        opacity: enabled ? 1 : 0.45,
+        pointerEvents: enabled ? 'auto' : 'none',
+      });
 
       async function toggleOfficial() {
         if (!canToggleOfficial || busy) return;
@@ -385,14 +377,14 @@ window.__ModuleLoader__.load({
             onToggle: toggleOfficial,
           })),
         !canToggleOfficial && h('p', { style: hint }, txt('当前环境无法切换官方插件。', 'This environment cannot toggle the official plugin.')),
-        h('div', { style: { display: 'grid', gap: 8, minWidth: 0 } },
+        h('div', { style: { display: 'grid', gap: 8, minWidth: 0, ...dimmed(officialOn) } },
           h('div', { style: field },
             h('span', { style: hint }, txt('官方端口', 'Native port')),
             h('span', { style: mono }, String(nativePort))),
           h('div', { style: field },
-            h('span', { style: hint }, txt('携带令牌打开', 'Open with token')),
+            h('span', { style: hint }, txt('携带令牌打开（每次启动随机生成）', 'Open with token (new on every launch)')),
             h(Switch, {
-              label: txt('携带令牌打开', 'Open with token'),
+              label: txt('携带令牌打开（每次启动随机生成）', 'Open with token (new on every launch)'),
               checked: signed.official, disabled: busy,
               onToggle: () => { signed.official = !signed.official; publish(); },
             })),
@@ -401,17 +393,34 @@ window.__ModuleLoader__.load({
               variant: 'primary',
               disabled: !Number.isInteger(state?.nativePort) || busy,
               onClick: () => openNative(signed.official),
-            }, txt('打开页面', 'Open page')))),
+            }, txt('打开本地页面', 'Open local page')))),
         h('div', { style: { height: 0, borderTop: '1px solid var(--dsw-alias-border-l2)' } }),
-        h('div', { style: field, opacity: forwardEnabled ? 1 : 0.55 },
+        h('div', { style: { ...field, ...dimmed(forwardEnabled) } },
           h('span', { style: hint }, txt('端口转发', 'Port forwarding')),
           h(Switch, {
             label: txt('端口转发', 'Port forwarding'), checked: running, disabled: forwardLocked,
             onToggle: () => running ? send('stop') : send('start', { port: forwardPort === '' ? 0 : Number(forwardPort), selection: target }),
           })),
         !forwardEnabled && h('p', { style: hint }, txt('先打开上面的官方远程连接。', 'Turn on the official remote connection first.')),
-        h('div', { style: { opacity: forwardEnabled ? 1 : 0.55, pointerEvents: forwardEnabled ? 'auto' : 'none' } },
-          h(PrefixPicker, { state, running, busy: busy || !forwardEnabled, note: setNote, port: forwardPort, setPort })),
+        h('div', { style: dimmed(forwardEnabled) },
+          h(PrefixPicker, {
+            state, running, busy: busy || !forwardEnabled, note: setNote, port: forwardPort, setPort,
+            dimActions: !running,
+            actions: dimmed(running),
+            changeKey: async () => {
+              if (busy) return;
+              setBusy(true);
+              setNote('');
+              try {
+                const next = await post('key');
+                setNote(next.error ? errors[next.error] : txt('已更换固定密钥，旧链接失效。', 'Key replaced; old links stop working.'));
+              } catch {
+                setNote(txt('状态未知，请刷新。', 'Unknown state. Refresh.'));
+              } finally {
+                setBusy(false);
+              }
+            },
+          })),
         h('div', { style: { ...field, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
           h('span', { style: hint }, txt('启动 DSH 时自动开启', 'Start automatically with DSH')),
           h(Switch, {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
 import { once } from 'node:events'
+import { randomBytes } from 'node:crypto'
 import { FORWARD_MARK, lanInterfaces, pickInterface, selectHosts, startForward, startListeners } from './forward.js'
 import { registerControl, path as CONTROL } from './index.js'
 import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs'
@@ -111,6 +112,18 @@ try {
   // 7. The control endpoint is not reachable as a phone session
   assert.equal((await send(`${base}${CONTROL}`)).status, 401)
 
+  // 7b. A fixed key exchanges for a cookie and never reaches the upstream as a query
+  const key = randomBytes(32).toString('base64url')
+  const keyed = await startListeners({ target, lanHosts: ['127.0.0.2'], port: 0, token: key })
+  const denied = await send(`${keyed.lanUrl}?key=wrong`, { redirect: 'manual' })
+  assert.equal(denied.status, 403)
+  const exchanged = await send(`${keyed.lanUrl}?key=${key}`, { redirect: 'manual' })
+  assert.equal(exchanged.status, 303)
+  assert.equal(exchanged.headers.location, '/')
+  assert.match(exchanged.headers['set-cookie'][0], /^dsh_web_connect_key=/)
+  assert.ok(!exchanged.headers.location.includes('key'))
+  await keyed.close()
+
   // 8. WebSocket upgrades are forwarded end to end
   const socket = net.connect(forward.port, '127.0.0.2', () => {
     socket.write([
@@ -158,12 +171,17 @@ try {
 // 10. Host-side control route guards, without binding a LAN port
 let handler
 let cleanup
+const providers = []
 const dir = mkdtempSync(join(tmpdir(), 'web-connect-check-'))
 const mount = () => registerControl({
   webServer: {
     getOrigin: () => target,
     port: 14040,
     register: row => { handler = row.handler; return () => { handler = null } },
+  },
+  connection: {
+    authentication: { register: provider => { providers.push(provider); return () => providers.pop() } },
+    createPeer: () => ({ principal: { kind: 'owner' }, dispose() {} }),
   },
   effect: fn => { cleanup = fn() },
 }, dir)
@@ -233,6 +251,13 @@ const chosen = await post(random, { action: 'start', port: fixedPort, selection:
 assert.equal(chosen.running, true)
 assert.equal(chosen.port, fixedPort)
 assert.equal(chosen.savedPort, fixedPort)
+assert.match(chosen.key, /^[A-Za-z0-9_-]{43}$/)
+const keyBefore = chosen.key
+const replaced = await post(chosen, { action: 'key' })
+assert.match(replaced.key, /^[A-Za-z0-9_-]{43}$/)
+assert.notEqual(replaced.key, keyBefore)
+assert.equal(replaced.running, true)
+assert.equal(replaced.port, fixedPort)
 const next = await post(chosen, { action: 'config', autoStart: true, port: fixedPort, selection: 'local' })
 // Turning on auto-start records the choice without interrupting the running server.
 assert.equal(next.running, true)

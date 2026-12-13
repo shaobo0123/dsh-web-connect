@@ -1,10 +1,10 @@
 import { join } from 'node:path'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { homedir } from 'node:os'
-import { FORWARD_MARK, lanInterfaces, pickInterface, selectHosts, startListeners } from './forward.js'
+import { FORWARD_MARK, KEY_COOKIE, lanInterfaces, pickInterface, selectHosts, startListeners } from './forward.js'
 
-export const inject = ['webServer']
+export const inject = ['webServer', 'connection', 'connection.authentication']
 export const name = 'web-connect'
 export const path = '/_web_connect_control'
 
@@ -28,10 +28,11 @@ export function registerControl(ctx, dir) {
   const panelKey = randomBytes(32).toString('hex')
   const configFile = join(dir, 'config.json')
 
-  let cfg = { port: 14040, autoStart: false, selection: 'auto' }
+  let cfg = { port: 14040, autoStart: false, selection: 'auto', key: '' }
   try {
     const stored = JSON.parse(readFileSync(configFile, 'utf8'))
     if (stored?.port === 0 || validPort(stored?.port)) cfg.port = stored.port
+    if (typeof stored?.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(stored.key)) cfg.key = stored.key
     if (typeof stored?.selection === 'string') {
       cfg.selection = stored.selection
       cfg.autoStart = stored.autoStart === true
@@ -49,7 +50,9 @@ export function registerControl(ctx, dir) {
     }
   }
 
-  let active, busy = false, disposed = false, startup, startupError = ''
+  if (!cfg.key) saveConfig({ key: randomBytes(32).toString('base64url') })
+
+  let active, busy = false, disposed = false, startup, startupError = '', peer
 
   const stop = async () => {
     const running = active
@@ -66,7 +69,7 @@ export function registerControl(ctx, dir) {
   const start = async (port, selection) => {
     const list = lanInterfaces()
     const lanHosts = selectHosts(list, selection)
-    const server = await startListeners({ target: upstreamTarget(), lanHosts, port })
+    const server = await startListeners({ target: upstreamTarget(), lanHosts, port, token: cfg.key })
     if (disposed) {
       await server.close()
       return 'closed'
@@ -99,6 +102,7 @@ export function registerControl(ctx, dir) {
             proxyUrl: active?.proxyUrl || ctx.webServer.getOrigin(),
             lanIp: primary?.ip || '',
             lanName: primary?.name || '',
+            key: cfg.key,
             list,
             error,
           }))
@@ -138,6 +142,16 @@ export function registerControl(ctx, dir) {
             return send(saveConfig({ autoStart: true, port, selection }) ? '' : 'storage')
           }
           if (input.action === 'stop') { await stop(); return send() }
+          if (input.action === 'key') {
+            const key = randomBytes(32).toString('base64url')
+            if (!saveConfig({ key })) return send('storage')
+            const current = active
+            if (current) {
+              await stop()
+              return send(await start(current.port, current.selection))
+            }
+            return send()
+          }
           if (input.action !== 'start') return send('action')
           if (active) return send('busy')
           const port = input.port === 0 ? 0 : Number(input.port)
@@ -172,4 +186,30 @@ export function registerControl(ctx, dir) {
       return stop()
     }
   })
+
+  const releaseAuth = ctx.connection.authentication.register({
+    authenticate(request) {
+      const raw = request.headers instanceof Headers
+        ? request.headers.get('cookie')
+        : request.headers.cookie
+      if (typeof raw !== 'string' || !cfg.key) return undefined
+      let value
+      for (const part of raw.split(';')) {
+        const at = part.indexOf('=')
+        if (at < 0 || part.slice(0, at).trim() !== KEY_COOKIE) continue
+        if (value !== undefined) return undefined
+        value = part.slice(at + 1).trim()
+      }
+      if (!value || value.length !== cfg.key.length) return undefined
+      if (!timingSafeEqual(Buffer.from(value), Buffer.from(cfg.key))) return undefined
+      peer ??= ctx.connection.createPeer({ principal: { kind: 'owner' } })
+      return peer
+    },
+  })
+
+  return () => {
+    disposed = true
+    peer = undefined
+    return releaseAuth?.()
+  }
 }
