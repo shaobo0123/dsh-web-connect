@@ -6,8 +6,8 @@
 
 ## 环境与安装
 
-- Windows 桌面版 DSH `0.3.0-rc.1`。其他版本尚未验证。
-- 需要 Git for Windows 自带的 `C:\Program Files\Git\usr\bin\openssl.exe` 生成临时 HTTPS 证书。
+- Windows / macOS 桌面版 DSH `0.3.0-rc.1`。macOS 尚待真机验证。
+- 1.0.1 起使用 Node.js 内置加密模块生成临时 HTTPS 证书，不依赖外部 OpenSSL、Git 或 Homebrew。
 - 手机和电脑位于同一个 IPv4 子网，且 Wi-Fi 未开启客户端隔离。
 
 在 GitHub 点击 **Code → Download ZIP**，解压后，打开 DSH 的 **插件 → 添加插件**，选择包含 `package.json` 的目录，安装并启用。请保留该目录。本地开发版 `@local/lan-simple` 与本项目使用同一设置入口，不要同时启用。
@@ -20,12 +20,12 @@
 4. 每次开启都会生成新的自签名证书。请在浏览器中核对证书 SHA-256 指纹与电脑端显示的值。无法确认时不要输入密码。
 5. 输入访问密码。要结束访问，点击 **关闭并断开所有设备**。退出 DSH 或开启满 8 小时也会断开，不会自动重新开启。
 
-密码仅在电脑用户目录 `%LOCALAPPDATA%\DSH-LanSimple\verifier.json` 保存随机盐和 scrypt 校验值。重置时先关闭访问，删除该文件并重启 DSH。手机登录会话与密码保存是两回事，重新开启后手机需重新登录。
+密码仅保存随机盐和 scrypt 校验值。Windows 位置为 `%LOCALAPPDATA%\DSH-LanSimple\verifier.json`，macOS 为 `~/Library/Application Support/DSH-LanSimple/verifier.json`。重置时先关闭访问，删除该文件并重启 DSH。重新开启后手机需重新登录。
 
 ## 排查和测试
 
 - 手机打不开：检查所选网卡是否为实际 Wi-Fi 网卡而非虚拟网卡，确认防火墙仅在可信专用网络允许对应端口。插件不会修改防火墙。
-- 启动失败：检查 OpenSSL 路径、端口占用和本机 IPv4 地址。
-- 开发测试：在具备上述网络和 OpenSSL 环境的 Windows 上用 Node.js 24 运行 `npm test`。测试会临时在首个局域网地址的 `15473` 端口启动模拟服务，不连接真实 DSH；覆盖密码、来源检查、登录会话和关闭监听，不代替手机端实测。
+- 旧版 Mac 启动提示检查证书工具：升级至 1.0.1 后重启 DSH。若已开启但手机无法访问，检查 macOS 的本地网络权限和入站连接提示。
+- 开发测试：在具备上述网络条件的电脑上用 Node.js 24 运行 `npm test`。测试会临时在首个局域网地址的 `15473` 端口启动模拟服务，不连接真实 DSH；覆盖密码、来源检查、登录会话和关闭监听，不代替手机端实测。
 
 二维码在本地生成，第三方许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

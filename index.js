@@ -7,7 +7,8 @@ import {homedir} from 'node:os'
 export const inject=['webServer','connection','connection.authentication']
 export function apply(ctx){
   const panelKey=randomBytes(32).toString('hex')
-  const dir=join(process.env.LOCALAPPDATA||join(homedir(),'AppData','Local'),'DSH-LanSimple'),file=join(dir,'verifier.json')
+  const base=process.platform==='darwin'?join(homedir(),'Library','Application Support'):process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
+  const dir=join(base,'DSH-LanSimple'),file=join(dir,'verifier.json')
   let saved
   try{const v=JSON.parse(readFileSync(file,'utf8'));if(/^[\da-f]{32}$/.test(v.salt)&&/^[\da-f]{64}$/.test(v.hash))saved=v}catch{}
   let active,busy=false,disposed=false,timer,code=''
@@ -34,7 +35,7 @@ export function apply(ctx){
         const server=await gateway(origin,c,()=>ctx.connection.createPeer({principal:{kind:'owner'}}),saved);if(disposed){await server.stop();return send('closed')}
         if(c.password){try{mkdirSync(dir,{recursive:true,mode:0o700});const tmp=file+'.'+randomBytes(8).toString('hex');writeFileSync(tmp,JSON.stringify(server.verifier),{mode:0o600,flag:'wx'});renameSync(tmp,file);saved=server.verifier}catch{await server.stop();return send('storage')}}
         active=server;timer=setTimeout(()=>stop(),8*3600000);timer.unref?.();const q=qr(0,'M');q.addData(active.origin+'/');q.make();code=q.createDataURL(5,20);send()
-      }catch(e){await stop();send(e.code==='EADDRINUSE'?'port':e.message==='input'?'input':'failed')}finally{busy=false}
+      }catch(e){await stop();send(e.code==='EADDRINUSE'?'port':e.message==='input'?'input':/^E[A-Z0-9_]+$/.test(e.code||'')?e.code:'failed')}finally{busy=false}
     }})
     return ()=>{disposed=true;off();return stop()}
   })

@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({id:'dsh-lan-bridge',factory:require=>{
       note('');wait(true)
       try{const r=await fetch('/_lan_simple_control',{method:action?'POST':'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',headers:{'X-Lan-Panel':'1',...(action?{'Content-Type':'application/json','X-Lan-Panel-Key':info.panelKey}:{})},body:action?JSON.stringify(data):undefined,signal:AbortSignal.timeout(12000)})
         if(!r.ok){const detail=await r.json().catch(()=>({}));throw Error(`${action||'status'} ${r.status} / ${detail.reason||'DSH'}`)}const v=await r.json();set(v);if(!v.list.some(a=>a.ip===ip))choose(v.list[0]?.ip||'')
-        if(v.error)note(({storage:t('密码保存失败，未开启访问。','Could not save password. Access is off.'),port:t('端口已占用，请更换。','Port in use.'),input:t('检查网卡、端口和密码。','Check your inputs.'),busy:t('操作中，请刷新。','Refresh to check.')})[v.error]||t('启动失败，请检查证书工具及网卡。','Check the network adapter and OpenSSL.'))
+        if(v.error)note(({storage:t('密码保存失败，未开启访问。','Could not save password. Access is off.'),port:t('端口已占用，请更换。','Port in use.'),input:t('检查网卡、端口和密码。','Check your inputs.'),busy:t('操作中，请刷新。','Refresh to check.'),EADDRNOTAVAIL:t('网卡地址已改变，请刷新后重新选择。','Refresh and select the adapter again.')})[v.error]||t('启动失败，错误代码：','Start failed: ')+v.error)
       }catch(e){set(null);note(t('状态未知，访问可能仍在运行，请刷新确认。','Unknown status. Refresh. ')+e.message)}finally{wait(false)}
     }
     useEffect(()=>{request()},[])

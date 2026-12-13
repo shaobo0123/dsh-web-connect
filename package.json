@@ -2,7 +2,7 @@
   "name": "dsh-lan-bridge",
   "private": true,
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "engines": {
     "dsh": "0.3.0-rc.1"
   },
@@ -16,6 +16,7 @@
     "index.js",
     "client.js",
     "gateway.js",
+    "certificate.js",
     "qrcode.mjs",
     "icon.svg",
     "locale/*.json",
@@ -34,7 +35,7 @@
       ]
     }
   },
-  "description": "Password-protected LAN access for DeepSeek Harness Desktop on Windows",
+  "description": "Password-protected LAN access for DeepSeek Harness Desktop on Windows and macOS",
   "repository": "github:shaobo0123/dsh-lan-bridge",
   "scripts": {
     "test": "node check-lan.mjs"

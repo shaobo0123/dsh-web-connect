@@ -1,19 +1,14 @@
 import {randomBytes,scrypt,timingSafeEqual,X509Certificate} from 'node:crypto'
 import {promisify} from 'node:util'
-import {execFile} from 'node:child_process'
+import {certificate} from './certificate.js'
 import https from 'node:https'
 import http from 'node:http'
 import os from 'node:os'
 import net from 'node:net'
-const derive=promisify(scrypt),run=promisify(execFile)
+const derive=promisify(scrypt)
 const secret=()=>randomBytes(32).toString('hex')
 export const path='/_lan_simple_control'
 export function interfaces(){return Object.entries(os.networkInterfaces()).flatMap(([name,list])=>list.filter(a=>a.family==='IPv4'&&!a.internal&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)).map(a=>({ip:a.address,mask:a.netmask,name}))).sort((a,b)=>Number(/vmware|virtual|vethernet/i.test(a.name))-Number(/vmware|virtual|vethernet/i.test(b.name)))}
-async function certificate(ip){
-  const {stdout}=await run('C:\\Program Files\\Git\\usr\\bin\\openssl.exe',['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes','-days','7','-subj','/CN='+ip,'-addext','subjectAltName=IP:'+ip,'-addext','basicConstraints=critical,CA:FALSE','-keyout','-','-out','-'],{windowsHide:true,timeout:8000})
-  const key=stdout.match(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/)?.[0],cert=stdout.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/)?.[0]
-  if(!key||!cert)throw Error('certificate');return {key,cert}
-}
 const form=msg=>`<!DOCTYPE html><html lang="zh"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>局域网登录</title><style>body{font:16px system-ui;background:#eef3fa;color:#14213e;margin:0}form{max-width:340px;margin:14vh auto;padding:28px;background:white;border-radius:20px}input,button{width:100%;font:inherit;padding:14px;box-sizing:border-box;border-radius:10px;border:1px solid #adbacf}button{background:#2357c7;color:white;border:0;margin-top:18px}p{color:#536179;font-size:14px}</style><form method="post" action="/_lan_login"><h2>连接电脑上的 DSH</h2><p>${msg}</p><input type="password" aria-label="访问密码" name="password" placeholder="访问密码" required maxlength="128" autocomplete="current-password"><button>登录</button></form></html>`
 export async function body(req){let bytes=0,chunks=[];for await(const c of req){bytes+=c.length;if(bytes>2048)throw Error('body');chunks.push(c)}return Buffer.concat(chunks).toString()}
 export async function gateway(target,{ip,port,password},createPeer,saved){
