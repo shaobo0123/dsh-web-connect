@@ -1,0 +1,42 @@
+{
+  "name": "dsh-lan-bridge",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": {
+    "dsh": "0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "gateway.js",
+    "qrcode.mjs",
+    "icon.svg",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings-general"
+      ]
+    }
+  },
+  "description": "Password-protected LAN access for DeepSeek Harness Desktop on Windows",
+  "repository": "github:shaobo0123/dsh-lan-bridge",
+  "scripts": {
+    "test": "node check-lan.mjs"
+  }
+}

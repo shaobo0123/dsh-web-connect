@@ -1,0 +1,11 @@
+node_modules/
+*.key
+*.pem
+*.pfx
+*.crt
+*.log
+.env*
+verifier.json
+network-settings.json
+*.zip
+*.tgz
