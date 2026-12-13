@@ -1,11 +1,20 @@
 {
-  "name": "dsh-lan-bridge",
-  "private": true,
+  "name": "dsh-web-connect",
   "type": "module",
-  "version": "1.0.1",
+  "version": "1.1.0",
+  "description": "Password-protected HTTPS LAN access with quick-connect phone icon for DeepSeek Harness Desktop",
   "engines": {
-    "dsh": "0.3.0-rc.1"
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.1"
   },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "lan",
+    "https",
+    "mobile",
+    "qrcode"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -21,6 +30,7 @@
     "icon.svg",
     "locale/*.json",
     "cordis.patch.yml",
+    "README.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
@@ -31,12 +41,20 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-settings-general"
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-sidebar"
       ]
     }
   },
-  "description": "Password-protected LAN access for DeepSeek Harness Desktop on Windows and macOS",
-  "repository": "github:shaobo0123/dsh-lan-bridge",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shaobo0123/dsh-web-connect.git"
+  },
+  "homepage": "https://github.com/shaobo0123/dsh-web-connect#readme",
+  "bugs": {
+    "url": "https://github.com/shaobo0123/dsh-web-connect/issues"
+  },
+  "license": "MIT",
   "scripts": {
     "test": "node check-lan.mjs"
   }

@@ -14,7 +14,7 @@ export async function body(req){let bytes=0,chunks=[];for await(const c of req){
 export async function gateway(target,{ip,port,password},createPeer,saved){
   const nic=interfaces().find(a=>a.ip===ip),local=new URL(target)
   const reuse=password===''&&saved&&/^[\da-f]{32}$/.test(saved.salt)&&/^[\da-f]{64}$/.test(saved.hash)
-  if(!nic||local.hostname!=='127.0.0.1'||local.protocol!=='http:'||!Number.isInteger(port)||port<1024||port>65535||typeof password!=='string'||(!reuse&&password.trim().length<10)||password.length>128)throw Error('input')
+  if(!nic||local.hostname!=='127.0.0.1'||local.protocol!=='http:'||!Number.isInteger(port)||port<1024||port>65535||typeof password!=='string'||(!reuse&&password.trim().length<6)||password.length>128)throw Error('input')
   const origin=`https://${ip}:${port}`,tls=await certificate(ip),salt=reuse?Buffer.from(saved.salt,'hex'):randomBytes(16),hash=reuse?Buffer.from(saved.hash,'hex'):await derive(password,salt,32);password=null
   const subnet=a=>a.split('.').map((v,i)=>v&nic.mask.split('.')[i]).join('.')
   const sockets=new Set(),sessions=new Map(),proof=secret();let attempts=[],closed=false,peer
