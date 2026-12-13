@@ -258,10 +258,16 @@ window.__ModuleLoader__.load({
     function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions }) {
       const [draftChoice, setChoice] = useState(null);
       const [custom, setCustom] = useState('');
-      const lan = running ? (state.lanUrl ? new URL(state.lanUrl).hostname : '') : state.lanIp;
-      const choice = draftChoice ?? (lan ? 'lan' : 'local');
-      const selected = choice === 'lan' && !lan ? 'local' : choice;
-      const prefix = selected === 'custom' ? custom : `http://${selected === 'lan' ? lan : '127.0.0.1'}`;
+      const options = state.list || [];
+      // The dropdown stores the address itself, so the default is the panel's
+      // primary address and the prefix is built from whatever is selected.
+      const bound = running && state.lanUrl ? new URL(state.lanUrl).hostname : '';
+      const known = [bound, state.lanIp].filter(Boolean);
+      const primary = known.find(ip => options.some(item => item.ip === ip))
+        ?? options[0]?.ip ?? 'local';
+      const selected = draftChoice ?? primary;
+      const prefix = selected === 'custom' ? custom
+        : `http://${selected === 'local' ? '127.0.0.1' : selected}`;
       const [image, setImage] = useState('');
       const [loading, setLoading] = useState(false);
       const token = useRef(0);
@@ -312,7 +318,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const options = state.list || [];
       return h('div', { style: { display: 'grid', gap: 10, minWidth: 0 } },
         h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 88px', gap: 10, minWidth: 0 } },
           h('label', { style: { ...hint, display: 'grid', gap: 6, minWidth: 0 } }, txt('地址前缀', 'URL prefix'),
