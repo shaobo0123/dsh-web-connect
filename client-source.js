@@ -366,7 +366,7 @@ window.__ModuleLoader__.load({
 
       if (!state) {
         return h('section', { style: flush ? flushCard : card },
-          h('h3', { style: heading }, txt('局域网访问', 'LAN access')),
+          h('h3', { style: heading }, txt('远程 Web 访问', 'Remote Web access')),
           h(ActionButton, { onClick: loadStatus }, txt('刷新状态', 'Refresh')));
       }
 
@@ -375,7 +375,7 @@ window.__ModuleLoader__.load({
 
       return h('section', { style: flush ? flushCard : card },
         h('div', { style: field },
-          h('h3', { style: heading }, txt('局域网访问', 'LAN access')),
+          h('h3', { style: heading }, txt('远程 Web 访问', 'Remote Web access')),
           h('span', { style: hint }, officialOn || running ? txt('已开启', 'On') : txt('已关闭', 'Off'))),
         h('div', { style: field },
           h('span', { style: hint }, txt('DSH 官方远程连接', 'Official remote connection')),
@@ -471,7 +471,7 @@ window.__ModuleLoader__.load({
 
       const running = Boolean(state?.running);
       const active = running || Boolean(officialRow?.enabled || globalThis.__webConnectRemote);
-      const label = active ? txt('局域网访问（已开启）', 'LAN access (on)') : txt('局域网访问', 'LAN access');
+      const label = active ? txt('远程 Web 访问（已开启）', 'Remote Web access (on)') : txt('远程 Web 访问', 'Remote Web access');
       const placed = wide && avatarRow;
       const size = placed ? 32 : wide ? 32 : 36;
       const button = h('button', {
@@ -523,7 +523,7 @@ window.__ModuleLoader__.load({
         }, PhoneLauncher));
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'web-connect', order: 26,
-          label: () => txt('局域网访问', 'LAN access'),
+          label: () => txt('远程 Web 访问', 'Remote Web access'),
         }, Panel));
       },
     };
