@@ -20,6 +20,10 @@ const upstream = http.createServer((req, res) => {
     return res.writeHead(303, { location: './', 'set-cookie': `${COOKIE}; Path=/; HttpOnly` }).end()
   }
   if (req.headers.cookie === COOKIE && req.url === '/') return res.end('app')
+  if (req.url === '/pairing/request' && req.method === 'POST') {
+    return res.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ id: 'r1', code: '3JVRJL2J', pollIntervalMs: 2000 }))
+  }
   if (req.url === CONTROL) return res.writeHead(401).end('unauthorized')
   res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' })
     .end('<!doctype html><form id="token-form"></form><dsh-device-pairing></dsh-device-pairing>')
@@ -111,6 +115,16 @@ try {
 
   // 7. The control endpoint is not reachable as a phone session
   assert.equal((await send(`${base}${CONTROL}`)).status, 401)
+
+  // 7a. A phone's pairing request reaches the official Host with rewritten authority
+  const pairing = await send(`${base}/pairing/request`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+  }, '{"id":"r1","secret":"x"}')
+  assert.equal(pairing.status, 200)
+  assert.match(pairing.body, /3JVRJL2J/)
+  assert.equal(seen.at(-1).host, new URL(target).host)
+  assert.equal(seen.at(-1).origin, target)
 
   // 7b. A fixed key exchanges for a cookie and never reaches the upstream as a query
   const key = randomBytes(32).toString('base64url')

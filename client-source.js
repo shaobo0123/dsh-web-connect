@@ -43,6 +43,61 @@ window.__ModuleLoader__.load({
 
     const OFFICIAL_MODULE = '@deepseek-ai/dsh-client-remote-connection';
 
+    let pairing = { requests: [], pollIntervalMs: 2000 };
+    let pairingTimer = null;
+
+    const pairingIds = () => pairing.requests.map(item => item.id).join(',');
+
+    /** Read pending pairing requests once; the official Host owns the codes and the decisions. */
+    async function readPairing() {
+      const service = globalThis.__webConnectRemote;
+      if (!service?.pairingRequests) {
+        pairing = { requests: [], pollIntervalMs: 2000 };
+        return pairing;
+      }
+      const before = pairingIds();
+      try {
+        const result = await service.pairingRequests(AbortSignal.timeout(5000));
+        if (result?.ok) {
+          pairing = {
+            requests: result.value?.requests ?? [],
+            pollIntervalMs: Math.max(1000, result.value?.pollIntervalMs || 2000),
+          };
+        }
+      } catch {}
+      if (pairingIds() !== before) publish();
+      return pairing;
+    }
+
+    function pollPairing() {
+      if (pairingTimer) return;
+      const tick = async () => {
+        await readPairing();
+        pairingTimer = setTimeout(tick, pairing.pollIntervalMs);
+      };
+      tick();
+    }
+
+    function stopPairing() {
+      clearTimeout(pairingTimer);
+      pairingTimer = null;
+    }
+
+    async function decidePairing(id, decision) {
+      const service = globalThis.__webConnectRemote;
+      if (!service?.decidePairing) return 'unavailable';
+      try {
+        const result = await service.decidePairing(id, decision, AbortSignal.timeout(8000));
+        if (result?.ok) {
+          pairing = { ...pairing, requests: pairing.requests.filter(item => item.id !== id) };
+          publish();
+          return result.value;
+        }
+      } catch {}
+      await readPairing();
+      return 'unavailable';
+    }
+
     /** Read whether the official remote-connection row is enabled in this profile. */
     async function refreshOfficial() {
       if (!pluginApi?.listPlugins) { officialRow = null; publish(); return null; }
@@ -377,6 +432,33 @@ window.__ModuleLoader__.load({
             onToggle: toggleOfficial,
           })),
         !canToggleOfficial && h('p', { style: hint }, txt('当前环境无法切换官方插件。', 'This environment cannot toggle the official plugin.')),
+        officialOn && pairing.requests.length > 0 && h('div', {
+          style: { display: 'grid', gap: 8, padding: 10, borderRadius: 'var(--dsw-radius-md, 8px)',
+            border: '0.5px solid var(--dsw-alias-state-warn-primary, #d97706)' },
+        },
+          h('span', { style: hint }, txt('有设备请求配对，核对下面的配对码后批准：', 'A device is pairing. Compare the code, then approve:')),
+          ...pairing.requests.map(item => h('div', { style: { ...field, gap: 8 } },
+            h('span', { style: { ...mono, fontSize: 16, letterSpacing: 2 } },
+              item.code.length === 8 ? `${item.code.slice(0, 4)} ${item.code.slice(4)}` : item.code),
+            h('span', { style: row },
+              h(ActionButton, {
+                variant: 'primary', disabled: busy,
+                onClick: async () => {
+                  const outcome = await decidePairing(item.id, 'allow');
+                  setNote(outcome === 'approved'
+                    ? txt('已批准该设备。', 'Device approved.')
+                    : txt('该请求已失效。', 'That request is no longer available.'));
+                },
+              }, txt('批准', 'Approve')),
+              h(ActionButton, {
+                disabled: busy,
+                onClick: async () => {
+                  const outcome = await decidePairing(item.id, 'deny');
+                  setNote(outcome === 'denied'
+                    ? txt('已拒绝该设备。', 'Device denied.')
+                    : txt('该请求已失效。', 'That request is no longer available.'));
+                },
+              }, txt('拒绝', 'Deny')))))),
         h('div', { style: { display: 'grid', gap: 8, minWidth: 0, ...dimmed(officialOn) } },
           h('div', { style: field },
             h('span', { style: hint }, txt('官方端口', 'Native port')),
@@ -480,14 +562,17 @@ window.__ModuleLoader__.load({
 
       const running = Boolean(state?.running);
       const active = running || Boolean(officialRow?.enabled || globalThis.__webConnectRemote);
-      const label = active ? txt('远程 Web 访问（已开启）', 'Remote Web access (on)') : txt('远程 Web 访问', 'Remote Web access');
+      const waiting = pairing.requests.length;
+      const label = waiting
+        ? txt(`远程 Web 访问（${waiting} 个设备等待配对）`, `Remote Web access (${waiting} device(s) pairing)`)
+        : active ? txt('远程 Web 访问（已开启）', 'Remote Web access (on)') : txt('远程 Web 访问', 'Remote Web access');
       const placed = wide && avatarRow;
       const size = placed ? 32 : wide ? 32 : 36;
       const button = h('button', {
           type: 'button', title: label, 'aria-label': label, 'aria-haspopup': 'dialog', 'aria-expanded': open,
           onClick: () => setOpen(true),
           style: {
-            display: 'grid', flex: 'none', placeItems: 'center', width: size, height: size,
+            position: 'relative', display: 'grid', flex: 'none', placeItems: 'center', width: size, height: size,
             marginRight: placed ? 2 : 0,
             padding: 0, border: 0, background: 'transparent', cursor: 'pointer',
             borderRadius: 'var(--dsw-radius-md, 8px)',
@@ -496,7 +581,15 @@ window.__ModuleLoader__.load({
               : 'var(--dsw-alias-label-secondary, inherit)',
             opacity: active ? 1 : 0.75,
           },
-        }, h(PhoneIcon));
+        },
+        h(PhoneIcon),
+        waiting > 0 && h('span', {
+          'aria-hidden': true,
+          style: {
+            position: 'absolute', top: 3, right: 3, minWidth: 8, height: 8, borderRadius: 999,
+            background: 'var(--dsw-alias-state-warn-primary, #d97706)',
+          },
+        }));
       return h('span', { ref: anchor, style: { display: placed ? 'contents' : 'inline-flex' } },
         placed ? createPortal(button, avatarRow) : button,
         h('dialog', {
@@ -524,7 +617,11 @@ window.__ModuleLoader__.load({
           });
           ctx.inject(['remote.remoteConnection'], scope => {
             globalThis.__webConnectRemote = scope.remote.remoteConnection;
-            scope.effect(() => () => { globalThis.__webConnectRemote = null; });
+            pollPairing();
+            scope.effect(() => () => {
+              stopPairing();
+              globalThis.__webConnectRemote = null;
+            });
           });
         }
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
