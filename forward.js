@@ -34,14 +34,29 @@ const PASS = /^(?:accept(?:-.*)?|content-type|content-length|user-agent|if-.*|ra
 /** Cookie the fixed key is exchanged for; the upstream verifies it like any credential. */
 export const KEY_COOKIE = 'dsh_web_connect_key'
 
-export async function startListeners({ target, lanHosts = [], port, token }) {
+/** Per-device identity handed out when the shared key is redeemed. */
+export const DEVICE_COOKIE = 'dsh_web_connect_device'
+
+/** The device credential issued with the fixed key, or undefined. */
+function deviceId(req) {
+  const raw = req.headers.cookie
+  if (typeof raw !== 'string') return undefined
+  for (const part of raw.split(';')) {
+    const at = part.indexOf('=')
+    if (at < 0) continue
+    if (part.slice(0, at).trim() === DEVICE_COOKIE) return part.slice(at + 1).trim() || undefined
+  }
+  return undefined
+}
+
+export async function startListeners({ target, lanHosts = [], port, token, session }) {
   // Port 0 asks the OS for a free port; the bound value is reported back so the
   // panel can show the address that actually exists.
-  const local = await startForward({ target, host: '127.0.0.1', port })
+  const local = await startForward({ target, host: '127.0.0.1', port, token, session })
   const servers = [local]
   const close = () => Promise.all(servers.map(server => server.close()))
   try {
-    for (const host of new Set(lanHosts)) servers.push(await startForward({ target, host, port: local.port, token }))
+    for (const host of new Set(lanHosts)) servers.push(await startForward({ target, host, port: local.port, token, session }))
     return {
       port: local.port, proxyUrl: local.origin, lanUrl: servers[1] ? `${servers[1].origin}/` : '',
       bound: servers.map(server => server.host), close,
@@ -58,7 +73,7 @@ export async function startListeners({ target, lanHosts = [], port, token }) {
  * Host and Origin are rewritten to the upstream authority so its own source
  * policy applies, and redirects back to that authority are mapped to the LAN URL.
  */
-export function startForward({ target, host, port, token }) {
+export function startForward({ target, host, port, token, session }) {
   const upstream = new URL(target)
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1') throw Error('target')
   const sockets = new Set()
@@ -92,7 +107,8 @@ export function startForward({ target, host, port, token }) {
     }
     headers.host = upstream.host
     const cookies = req.headers.cookie?.split(';').map(c => c.trim())
-      .filter(c => /^dsh-(auth|remote)-[\w-]{43}=/.test(c) || c.startsWith(`${KEY_COOKIE}=`))
+      .filter(c => /^dsh-(auth|remote)-[\w-]{43}=/.test(c)
+        || c.startsWith(`${KEY_COOKIE}=`) || c.startsWith(`${DEVICE_COOKIE}=`))
     if (cookies?.length) headers.cookie = cookies.join('; ')
     headers[FORWARD_MARK] = '1'
     if (req.headers.origin) headers.origin = upstream.origin
@@ -116,14 +132,35 @@ export function startForward({ target, host, port, token }) {
     if (url.searchParams.has('key')) {
       if (!matches(url.searchParams.get('key'))) { res.writeHead(403).end(); return }
       url.searchParams.delete('key')
+      const cookies = [`${KEY_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`]
+      if (session) {
+        const info = { userAgent: req.headers['user-agent'], ip: req.socket?.remoteAddress }
+        const device = session.issue(deviceId(req), info)
+        if (!device || !session.touch(device, info)) {
+          res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8' })
+          return res.end('Too many devices')
+        }
+        cookies.push(`${DEVICE_COOKIE}=${device}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`)
+      }
       res.writeHead(303, {
         location: url.pathname + url.search,
-        'set-cookie': `${KEY_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+        'set-cookie': cookies,
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
       })
       res.end()
       return
+    }
+    if (session) {
+      const id = deviceId(req)
+      if (id && !session.touch(id, {
+        userAgent: req.headers['user-agent'],
+        ip: req.socket?.remoteAddress,
+      })) {
+        const replaced = session.evictedId?.(id)
+        res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8' })
+        return res.end(replaced ? 'Signed out by another device' : 'Unknown device')
+      }
     }
     const up = http.request({
       hostname: '127.0.0.1', port: upstream.port, path: req.url, method: req.method,
@@ -144,6 +181,16 @@ export function startForward({ target, host, port, token }) {
   server.on('upgrade', (req, socket, head) => {
     if (closed || !allowed(req)) { socket.destroy(); return }
     track(socket)
+    const id = deviceId(req)
+    const info = { userAgent: req.headers['user-agent'], ip: req.socket?.remoteAddress }
+    if (session && id && !session.touch(id, info)) {
+      socket.destroy()
+      return
+    }
+    if (session && id) {
+      session.attach?.(id, socket)
+      socket.on('close', () => session.detach?.(id, socket))
+    }
     const up = http.request({
       hostname: '127.0.0.1', port: upstream.port, path: req.url, method: 'GET',
       headers: outbound(req, true), agent: false,

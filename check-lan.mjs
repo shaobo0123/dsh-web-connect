@@ -138,6 +138,58 @@ try {
   assert.ok(!exchanged.headers.location.includes('key'))
   await keyed.close()
 
+  // 7c. Only key-based devices are capped; a newer login signs the oldest out.
+  const devices = new Map()
+  const evicted = new Set()
+  let max = 1
+  const session = {
+    valid: () => true,
+    issue(existing, info = {}) {
+      if (existing && devices.has(existing)) return existing
+      const value = randomBytes(32).toString('base64url')
+      if (devices.size >= max) {
+        let oldest
+        for (const [id, row] of devices) if (!oldest || row.seenAt < oldest.row.seenAt) oldest = { id, row }
+        if (oldest) { devices.delete(oldest.id); evicted.add(oldest.id) }
+      }
+      devices.set(value, { seenAt: Date.now(), sockets: new Set() })
+      return value
+    },
+    touch(id) {
+      const row = devices.get(id)
+      if (!row) return false
+      row.seenAt = Date.now()
+      return true
+    },
+    attach(id, socket) { devices.get(id)?.sockets.add(socket); return true },
+    detach(id, socket) { devices.get(id)?.sockets.delete(socket) },
+    evictedId: id => evicted.has(id),
+    kick: id => devices.delete(id),
+    kickAll: () => devices.clear(),
+    count: () => devices.size,
+    setMax: value => { max = value },
+  }
+  const capped = await startListeners({ target, lanHosts: ['127.0.0.2'], port: 0, token: key, session })
+  const capBase = capped.lanUrl.replace(/\/$/, '')
+  const first = await send(`${capBase}/?key=${key}`, { headers: { origin: capBase }, redirect: 'manual' })
+  assert.equal(first.status, 303)
+  assert.equal(session.count(), 1)
+  assert.match(first.headers['set-cookie'][1], /^dsh_web_connect_device=/)
+  const secondDevice = await send(`${capBase}/?key=${key}`, { headers: { origin: capBase }, redirect: 'manual' })
+  assert.equal(secondDevice.status, 303, 'a newer login takes the slot instead of being refused')
+  assert.equal(session.count(), 1, 'still one device')
+  // The older device is signed out on its next request.
+  const staleCookie = first.headers['set-cookie'][1].split(';')[0]
+  const stale = await send(`${capBase}/`, { headers: { origin: capBase, cookie: staleCookie }, redirect: 'manual' })
+  assert.equal(stale.status, 429)
+  assert.match(stale.body, /Signed out by another device/)
+  // The new device works.
+  const freshCookie = secondDevice.headers['set-cookie'][1].split(';')[0]
+  assert.notEqual((await send(`${capBase}/`, { headers: { origin: capBase, cookie: freshCookie }, redirect: 'manual' })).status, 429)
+  // Official-token sessions are never limited.
+  assert.notEqual((await send(`${capBase}/`, { headers: { origin: capBase, cookie: COOKIE }, redirect: 'manual' })).status, 429)
+  await capped.close()
+
   // 8. WebSocket upgrades are forwarded end to end
   const socket = net.connect(forward.port, '127.0.0.2', () => {
     socket.write([
@@ -236,6 +288,9 @@ assert.equal(status.json.running, false)
 assert.equal(status.json.port, 14040)
 assert.equal(status.json.savedPort, 14040)
 assert.equal(typeof status.json.panelKey, 'string')
+assert.equal(status.json.maxKeyDevices, 1)
+assert.equal(status.json.keyDeviceCount, 0)
+assert.deepEqual(status.json.devices, [])
 assert.equal((await callControl({ method: 'POST', headers: { ...panel, 'content-type': 'application/json' }, body: '{}' })).status, 403)
 assert.equal(status.json.autoStart, false)
 const invalid = await callControl({
@@ -272,6 +327,14 @@ assert.match(replaced.key, /^[A-Za-z0-9_-]{43}$/)
 assert.notEqual(replaced.key, keyBefore)
 assert.equal(replaced.running, true)
 assert.equal(replaced.port, fixedPort)
+// The key device limit is validated, persisted and defaults to one.
+assert.equal((await post(replaced, { action: 'deviceLimit', value: 0 })).error, 'input')
+assert.equal((await post(replaced, { action: 'deviceLimit', value: 99 })).error, 'input')
+const limited = await post(replaced, { action: 'deviceLimit', value: 3 })
+assert.equal(limited.maxKeyDevices, 3)
+assert.equal(limited.error, '')
+assert.equal((await post(limited, { action: 'deviceKick', id: 'bogus' })).error, 'input')
+assert.equal((await post(limited, { action: 'deviceKickAll' })).keyDeviceCount, 0)
 const next = await post(chosen, { action: 'config', autoStart: true, port: fixedPort, selection: 'local' })
 // Turning on auto-start records the choice without interrupting the running server.
 assert.equal(next.running, true)

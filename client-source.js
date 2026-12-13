@@ -218,6 +218,43 @@ window.__ModuleLoader__.load({
       return base.href;
     }
 
+    function DeviceManager({ state, busy, busyAction }) {
+      const count = state.keyDeviceCount ?? 0;
+      const max = state.maxKeyDevices ?? 1;
+      const devices = state.devices ?? [];
+      const [draft, setDraft] = useState(String(max));
+      useEffect(() => { setDraft(String(max)); }, [max]);
+      const applying = draft !== '' && /^\d+$/.test(draft) && Number(draft) >= 1 && Number(draft) <= 50;
+      return h('div', { style: { display: 'grid', gap: 8, minWidth: 0, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
+        h('div', { style: field },
+          h('span', { style: hint }, txt('密钥设备上限', 'Key device limit')),
+          h('span', { style: row },
+            h('input', {
+              type: 'text', inputMode: 'numeric', 'aria-label': txt('密钥设备上限', 'Key device limit'),
+              value: draft, maxLength: 2, disabled: busy,
+              style: { ...input, width: 56 },
+              onChange: e => { if (/^\d*$/.test(e.target.value)) setDraft(e.target.value); },
+            }),
+            h(ActionButton, {
+              disabled: busy || !applying || Number(draft) === max,
+              onClick: () => busyAction('deviceLimit', { value: Number(draft) }),
+            }, txt('应用', 'Apply')))),
+        h('p', { style: hint }, txt(`当前 ${count} / ${max} 台密钥设备。`, `${count} / ${max} key devices.`)),
+        devices.length > 0 && h('div', { style: { display: 'grid', gap: 6, minWidth: 0 } },
+          ...devices.map(d => h('div', { style: { ...row, gap: 8, minWidth: 0 } },
+            h('span', { style: { ...hint, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              `${d.name || 'Device'}${d.ip ? ' · ' + d.ip : ''}`),
+            h(ActionButton, {
+              disabled: busy,
+              onClick: () => busyAction('deviceKick', { id: d.id }),
+            }, txt('断开', 'Disconnect'))))),
+        count > 0 && h(ActionButton, {
+          disabled: busy,
+          onClick: () => busyAction('deviceKickAll'),
+        }, txt('断开全部', 'Disconnect all')),
+        h('p', { style: hint }, txt('只统计用固定密钥登录的设备，官方令牌登录不占名额。名额满时新登录会把最久未使用的设备挤下线。', 'Only key-based devices count; official-token sessions are unlimited. A new login signs the least recently used device out.')));
+    }
+
     function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions }) {
       const [draftChoice, setChoice] = useState(null);
       const [custom, setCustom] = useState('');
@@ -402,7 +439,7 @@ window.__ModuleLoader__.load({
         setNote('');
         try {
           const value = await post(action, extra);
-          if (!value.error) { if (action !== 'config') setPort(''); }
+          if (!value.error) { if (!['config', 'deviceLimit', 'deviceKick', 'deviceKickAll'].includes(action)) setPort(''); }
           else setNote(errors[value.error] || txt('操作失败。', 'Failed.'));
         } catch {
           setNote(txt('状态未知，请刷新。', 'Unknown state. Refresh.'));
@@ -503,18 +540,8 @@ window.__ModuleLoader__.load({
               }
             },
           })),
-        h('div', { style: { ...field, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
-          h('span', { style: hint }, txt('启动 DSH 时自动开启', 'Start automatically with DSH')),
-          h(Switch, {
-            label: txt('启动 DSH 时自动开启', 'Start automatically with DSH'),
-            checked: Boolean(state.autoStart), disabled: busy,
-            onToggle: () => send('config', {
-              autoStart: !state.autoStart,
-              port: forwardPort === '' ? 0 : Number(forwardPort),
-              selection: target,
-            }),
-          })),
         state.startupError && !note && h('p', { style: hint, role: 'alert' }, txt('自动开启失败，请检查转发端口。', 'Auto-start failed. Check the forward port.')),
+        h(DeviceManager, { state, busy, busyAction: send }),
         note && h('p', { style: hint, role: 'status' }, note));
     }
 

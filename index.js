@@ -16,6 +16,7 @@ function writeAtomic(dir, file, value) {
 }
 
 const validPort = value => Number.isInteger(value) && value >= 1024 && value <= 65535
+const validMax = value => Number.isInteger(value) && value >= 1 && value <= 50
 
 export function apply(ctx) {
   const base = process.platform === 'darwin'
@@ -28,11 +29,12 @@ export function registerControl(ctx, dir) {
   const panelKey = randomBytes(32).toString('hex')
   const configFile = join(dir, 'config.json')
 
-  let cfg = { port: 14040, autoStart: false, selection: 'auto', key: '' }
+  let cfg = { port: 14040, autoStart: false, selection: 'auto', key: '', maxKeyDevices: 1 }
   try {
     const stored = JSON.parse(readFileSync(configFile, 'utf8'))
     if (stored?.port === 0 || validPort(stored?.port)) cfg.port = stored.port
     if (typeof stored?.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(stored.key)) cfg.key = stored.key
+    if (validMax(stored?.maxKeyDevices)) cfg.maxKeyDevices = stored.maxKeyDevices
     if (typeof stored?.selection === 'string') {
       cfg.selection = stored.selection
       cfg.autoStart = stored.autoStart === true
@@ -52,6 +54,105 @@ export function registerControl(ctx, dir) {
 
   if (!cfg.key) saveConfig({ key: randomBytes(32).toString('base64url') })
 
+  // Only devices that redeemed the shared key are counted. When a new device
+  // signs in and the pool is full, the least recently active device is signed
+  // out and its sockets are dropped, so the newest login always wins.
+  const IDLE_MS = 60_000
+  const keyDevices = new Map() // device id -> { name, ip, seenAt, sockets }
+  const evicted = new Map()    // device id -> evicted at
+
+  const sweep = () => {
+    const now = Date.now()
+    for (const [id, row] of keyDevices) {
+      if (now - row.seenAt > IDLE_MS) {
+        for (const socket of row.sockets) { try { socket.destroy() } catch {} }
+        keyDevices.delete(id)
+      }
+    }
+    for (const [id, at] of evicted) {
+      if (now - at > IDLE_MS) evicted.delete(id)
+    }
+  }
+  const sweepTimer = setInterval(sweep, 10_000)
+  sweepTimer.unref?.()
+
+  function deviceName(userAgent) {
+    const ua = String(userAgent || '')
+    if (/Android/i.test(ua)) return 'Android'
+    if (/iPhone/i.test(ua)) return 'iPhone'
+    if (/iPad/i.test(ua)) return 'iPad'
+    if (/Windows/i.test(ua)) return 'Windows'
+    if (/Macintosh/i.test(ua)) return 'macOS'
+    if (/Linux/i.test(ua)) return 'Linux'
+    return 'Unknown'
+  }
+
+  const session = {
+    valid: () => true,
+    issue(existing, info = {}) {
+      if (existing && keyDevices.has(existing)) return existing
+      const value = randomBytes(32).toString('base64url')
+      const now = Date.now()
+      if (keyDevices.size >= cfg.maxKeyDevices) {
+        let oldest
+        for (const [id, row] of keyDevices) {
+          if (!oldest || row.seenAt < oldest.row.seenAt) oldest = { id, row }
+        }
+        if (oldest) {
+          for (const socket of oldest.row.sockets) { try { socket.destroy() } catch {} }
+          keyDevices.delete(oldest.id)
+          evicted.set(oldest.id, now)
+        }
+      }
+      keyDevices.set(value, {
+        name: deviceName(info.userAgent), ip: info.ip || '', seenAt: now, sockets: new Set(),
+      })
+      return value
+    },
+    touch(id, info = {}) {
+      if (!id) return false
+      sweep()
+      const now = Date.now()
+      const row = keyDevices.get(id)
+      // An unknown id is either a stale cookie or a device that a newer login
+      // replaced; either way it must reopen the key link rather than steal a slot.
+      if (!row) return false
+      row.seenAt = now
+      if (info.ip) row.ip = info.ip
+      return true
+    },
+    attach(id, socket) {
+      const row = keyDevices.get(id)
+      if (!row) return false
+      row.sockets.add(socket)
+      return true
+    },
+    detach(id, socket) {
+      keyDevices.get(id)?.sockets.delete(socket)
+    },
+    kick(id) {
+      const row = keyDevices.get(id)
+      if (!row) return false
+      for (const socket of row.sockets) { try { socket.destroy() } catch {} }
+      keyDevices.delete(id)
+      evicted.set(id, Date.now())
+      return true
+    },
+    kickAll() {
+      for (const row of keyDevices.values()) {
+        for (const socket of row.sockets) { try { socket.destroy() } catch {} }
+      }
+      keyDevices.clear()
+    },
+    count() { sweep(); return keyDevices.size },
+    evictedId(id) { return evicted.has(id) },
+    list() {
+      sweep()
+      return [...keyDevices.entries()].map(([id, row]) => ({ id, name: row.name, ip: row.ip }))
+    },
+    dispose() { clearInterval(sweepTimer) },
+  }
+
   let active, busy = false, disposed = false, startup, startupError = '', peer
 
   const stop = async () => {
@@ -69,13 +170,13 @@ export function registerControl(ctx, dir) {
   const start = async (port, selection) => {
     const list = lanInterfaces()
     const lanHosts = selectHosts(list, selection)
-    const server = await startListeners({ target: upstreamTarget(), lanHosts, port, token: cfg.key })
+    const server = await startListeners({ target: upstreamTarget(), lanHosts, port, token: cfg.key, session })
     if (disposed) {
       await server.close()
       return 'closed'
     }
     active = { ...server, selection }
-    return saveConfig({ port, selection }) ? '' : 'storage'
+    return saveConfig({ port, selection, autoStart: true }) ? '' : 'storage'
   }
 
   ctx.effect(() => {
@@ -103,6 +204,9 @@ export function registerControl(ctx, dir) {
             lanIp: primary?.ip || '',
             lanName: primary?.name || '',
             key: cfg.key,
+            maxKeyDevices: cfg.maxKeyDevices,
+            keyDeviceCount: session.count(),
+            devices: session.list(),
             list,
             error,
           }))
@@ -141,10 +245,26 @@ export function registerControl(ctx, dir) {
             if (!active) selectHosts(lanInterfaces(), selection)
             return send(saveConfig({ autoStart: true, port, selection }) ? '' : 'storage')
           }
-          if (input.action === 'stop') { await stop(); return send() }
+          if (input.action === 'stop') {
+            await stop()
+            return send(saveConfig({ autoStart: false }) ? '' : 'storage')
+          }
+          if (input.action === 'deviceLimit') {
+            if (!validMax(input.value)) return send('input')
+            return send(saveConfig({ maxKeyDevices: input.value }) ? '' : 'storage')
+          }
+          if (input.action === 'deviceKick') {
+            if (!session.kick(input.id)) return send('input')
+            return send()
+          }
+          if (input.action === 'deviceKickAll') {
+            session.kickAll()
+            return send()
+          }
           if (input.action === 'key') {
             const key = randomBytes(32).toString('base64url')
             if (!saveConfig({ key })) return send('storage')
+            session.kickAll()
             const current = active
             if (current) {
               await stop()
