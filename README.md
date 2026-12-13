@@ -9,8 +9,29 @@
 - Windows / macOS 桌面版 DSH `0.3.0-rc.1`。macOS 尚待真机验证。
 - 1.0.1 起使用 Node.js 内置加密模块生成临时 HTTPS 证书，不依赖外部 OpenSSL、Git 或 Homebrew。
 - 手机和电脑位于同一个 IPv4 子网，且 Wi-Fi 未开启客户端隔离。
+- 本插件为纯 JS 且零依赖，无需构建步骤。
 
-在 GitHub 点击 **Code → Download ZIP**，解压后，打开 DSH 的 **插件 → 添加插件**，选择包含 `package.json` 的目录，安装并启用。请保留该目录。本地开发版 `@local/lan-simple` 与本项目使用同一设置入口，不要同时启用。
+### 方式一：DSH 图形界面直接从 GitHub 安装（推荐）
+
+1. 打开 DSH 左侧栏 **插件** → **添加插件**。
+2. 填入仓库地址：
+   ```text
+   github:shaobo0123/dsh-lan-bridge
+   ```
+   > 如需锁定某个提交，可加 `#<commit>`，例如 `github:shaobo0123/dsh-lan-bridge#main`。
+3. 点击 **安装**，再选择 **立即启用**。
+
+### 方式二：命令行安装
+
+```bash
+dsh plugin --profile desktop add github:shaobo0123/dsh-lan-bridge
+```
+
+### 方式三：下载源码后本地目录安装
+
+若网络直连 GitHub 遇到代理/证书问题，可在 GitHub 点击 **Code → Download ZIP**，解压后打开 DSH 的 **插件 → 添加插件**，选择包含 `package.json` 的目录，安装并启用（请保留该目录）。
+
+> 本地开发版 `@local/lan-simple` 与本项目使用同一设置入口，不要同时启用。
 
 ## 连接手机
 
