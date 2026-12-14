@@ -3,7 +3,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
-import { FORWARD_MARK, lanInterfaces, pickInterface, selectHosts, startForward, startListeners } from './forward.js'
+import { FORWARD_MARK, lanInterfaces, validAuthority, startForward, startListeners } from './forward.js'
 import { registerControl, path as CONTROL } from './index.js'
 import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -56,40 +56,29 @@ try {
   const ipv4 = address => ({ family: 'IPv4', address })
   const list = lanInterfaces({ VMware: [ipv4('192.168.177.1')], WLAN: [ipv4('192.168.1.54'),ipv4('192.168.1.54')], Meta: [ipv4('198.18.0.1')] })
   assert.equal(list.length, 3)
-  assert.deepEqual(selectHosts(list), ['192.168.1.54'])
-  assert.deepEqual(selectHosts(list, 'all'), ['192.168.1.54','192.168.177.1','198.18.0.1'])
-  assert.deepEqual(selectHosts(list, '192.168.177.1'), ['192.168.177.1'])
-  assert.deepEqual(selectHosts(list, 'local'), [])
-  assert.deepEqual(selectHosts(list, '198.18.0.1'), ['198.18.0.1'])
-  const vpn = lanInterfaces({ utun4: [ipv4('100.118.0.1')], lo: [ipv4('127.0.0.1')] })
-  assert.deepEqual(selectHosts(vpn), ['100.118.0.1'])
-  assert.deepEqual(selectHosts([...list, ...vpn], '100.118.0.1'), ['100.118.0.1'])
-  assert.throws(() => selectHosts(list, '203.0.113.99'), /network/)
-  assert.equal(pickInterface(list)?.ip, '192.168.1.54')
-  assert.equal(pickInterface(lanInterfaces({ VMware: [ipv4('10.0.0.2')] }))?.ip, '10.0.0.2')
+  assert.equal(validAuthority('100.118.0.1', 14040, '100.118.0.1:14040'), true)
+  assert.equal(validAuthority('100.118.0.1', 14040, 'example.test'), false)
+  assert.equal(validAuthority('100.118.0.1', 14040, '100.118.0.1:80'), false)
+  assert.equal(validAuthority('127.0.0.1', 14040, 'example.test'), true)
   assert.deepEqual(list.map(a => a.ip), ['192.168.1.54', '192.168.177.1', '198.18.0.1'])
   for (const item of lanInterfaces()) assert.ok(net.isIPv4(item.ip))
 
   // 1. Only loopback upstreams are accepted
   await assert.rejects(async () => startForward({ target: 'http://example.com:80', host: '127.0.0.1', port: 0 }), { message: 'target' })
 
-  // A loopback copy owns the origin; every LAN copy reuses its bound port.
+  // One wildcard socket handles every IPv4 address.
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const shared = probe.address().port
   await new Promise(resolve => probe.close(resolve))
 
-  forward = await startListeners({ target, lanHosts: ['127.0.0.2','127.0.0.3'], port: shared })
+  forward = await startListeners({ target, port: shared })
   assert.equal(forward.port, shared)
   assert.equal(forward.proxyUrl, `http://127.0.0.1:${shared}`)
-  assert.equal((await send(`http://127.0.0.3:${forward.port}/`)).status, 401)
-  const base = forward.lanUrl.replace(/\/$/, '')
-  assert.equal(forward.lanUrl, `http://127.0.0.2:${shared}/`)
-  assert.equal((await send(forward.lanUrl)).status, 401)
-  // The forwarder only serves its own authority; a foreign Host or a mismatched
-  // Origin is refused instead of being rewritten for the native listener.
-  assert.equal((await send(`${base}/move`, { headers: { host: 'example.test', origin: 'https://example.test' } })).status, 403)
-  assert.equal((await send(`${base}/`, { headers: { host: 'example.test' } })).status, 403)
+  assert.deepEqual(forward.bound, ['0.0.0.0'])
+  const base = forward.proxyUrl
+  assert.equal((await send(`${base}/move`, { headers: { origin: 'https://example.test' } })).status, 403)
+  assert.equal((await send(`${base}/`, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403)
   assert.equal((await send(`${base}/move`)).headers.location, '/chat')
 
   // 2. The official anonymous page passes through untouched
@@ -132,10 +121,10 @@ try {
 
   // 7b. A fixed key exchanges for a cookie and never reaches the upstream as a query
   const key = randomBytes(32).toString('base64url')
-  const keyed = await startListeners({ target, lanHosts: ['127.0.0.2'], port: 0, token: key })
-  const denied = await send(`${keyed.lanUrl}?key=wrong`, { redirect: 'manual' })
+  const keyed = await startListeners({ target, port: 0, token: key })
+  const denied = await send(`${keyed.proxyUrl}/?key=wrong`, { redirect: 'manual' })
   assert.equal(denied.status, 403)
-  const exchanged = await send(`${keyed.lanUrl}?key=${key}`, { redirect: 'manual' })
+  const exchanged = await send(`${keyed.proxyUrl}/?key=${key}`, { redirect: 'manual' })
   assert.equal(exchanged.status, 303)
   assert.equal(exchanged.headers.location, '/')
   assert.match(exchanged.headers['set-cookie'][0], /^dsh_web_connect_key=/)
@@ -173,8 +162,8 @@ try {
     count: () => devices.size,
     setMax: value => { max = value },
   }
-  const capped = await startListeners({ target, lanHosts: ['127.0.0.2'], port: 0, token: key, session })
-  const capBase = capped.lanUrl.replace(/\/$/, '')
+  const capped = await startListeners({ target, port: 0, token: key, session })
+  const capBase = capped.proxyUrl
   const first = await send(`${capBase}/?key=${key}`, { headers: { origin: capBase }, redirect: 'manual' })
   assert.equal(first.status, 303)
   assert.equal(session.count(), 1)
@@ -195,9 +184,9 @@ try {
   await capped.close()
 
   // 8. WebSocket upgrades are forwarded end to end
-  const socket = net.connect(forward.port, '127.0.0.2', () => {
+  const socket = net.connect(forward.port, '127.0.0.1', () => {
     socket.write([
-      'GET /ws HTTP/1.1', `Host: 127.0.0.2:${forward.port}`, 'Upgrade: websocket',
+      'GET /ws HTTP/1.1', `Host: 127.0.0.1:${forward.port}`, 'Upgrade: websocket',
       'Connection: Upgrade', `Origin: ${base}`, '', '',
     ].join('\r\n'))
   })
@@ -216,21 +205,17 @@ try {
   assert.equal(head.echo, 'ping')
 
   // 9. Closing releases the port
-  const second = forward.lanUrl
+  const second = forward.proxyUrl + '/'
   await forward.close()
   forward = null
   await assert.rejects(send(second), { code: 'ECONNREFUSED' })
-  await assert.rejects(send(`http://127.0.0.3:${shared}/`), { code: 'ECONNREFUSED' })
-  const blocker = net.createServer().listen(shared, '127.0.0.2')
+  const blocker = net.createServer().listen(shared, '0.0.0.0')
   await once(blocker, 'listening')
   try {
-    await assert.rejects(startListeners({ target, lanHosts: ['127.0.0.3','127.0.0.2'], port: shared }), { code: 'EADDRINUSE' })
-    await assert.rejects(send(`http://127.0.0.3:${shared}/`), { code: 'ECONNREFUSED' })
+    await assert.rejects(startListeners({ target, port: shared }), { code: 'EADDRINUSE' })
     forward = await startListeners({ target, port: 0 })
-    assert.equal(forward.lanUrl, '')
-    // With no LAN host the loopback copy still binds, so a random port is chosen.
     assert.ok(forward.port >= 1024 && forward.port !== shared)
-    assert.deepEqual(forward.bound, ['127.0.0.1'])
+    assert.deepEqual(forward.bound, ['0.0.0.0'])
   } finally { blocker.close() }
 } finally {
   await forward?.close()
@@ -238,7 +223,7 @@ try {
   upstream.closeAllConnections()
 }
 
-// 10. Host-side control route guards, without binding a LAN port
+// 10. Host-side control route guards
 let handler
 let cleanup
 const providers = []
@@ -297,30 +282,24 @@ assert.equal(status.json.keyDeviceCount, 0)
 assert.deepEqual(status.json.devices, [])
 assert.equal((await callControl({ method: 'POST', headers: { ...panel, 'content-type': 'application/json' }, body: '{}' })).status, 403)
 assert.equal(status.json.autoStart, false)
-const invalid = await callControl({
-  method: 'POST',
-  headers: { ...panel, 'content-type': 'application/json', 'x-web-connect-key': status.json.panelKey },
-  body: JSON.stringify({ action: 'start', port: 0, selection: '192.0.2.99' }),
-})
-assert.equal(invalid.json.error, 'network')
 const post = async (state, data) => (await callControl({ method: 'POST', headers: {
   ...panel, 'content-type': 'application/json', 'x-web-connect-key': state.panelKey,
 }, body: JSON.stringify(data) })).json
 
 // A bad port is refused, and 0 means "let the OS choose a free port".
-assert.equal((await post(status.json, { action: 'start', port: 80, selection: 'local' })).error, 'input')
-assert.equal((await post(status.json, { action: 'start', port: 70000, selection: 'local' })).error, 'input')
-const random = await post(status.json, { action: 'start', port: 0, selection: 'local' })
+assert.equal((await post(status.json, { action: 'start', port: 80 })).error, 'input')
+assert.equal((await post(status.json, { action: 'start', port: 70000 })).error, 'input')
+const random = await post(status.json, { action: 'start', port: 0, selection: '192.0.2.99' })
 assert.equal(random.running, true)
 assert.equal(random.error, '')
 assert.ok(Number.isInteger(random.port) && random.port >= 1024)
-assert.deepEqual(random.bound, ['127.0.0.1'])
+assert.deepEqual(random.bound, ['0.0.0.0'])
 assert.equal(random.savedPort, 0)
 const fixedPort = random.port
 assert.equal((await post(random, { action: 'stop' })).running, false)
 
 // A chosen port is remembered and reused, so a restart keeps the same address.
-const chosen = await post(random, { action: 'start', port: fixedPort, selection: 'local' })
+const chosen = await post(random, { action: 'start', port: fixedPort })
 assert.equal(chosen.running, true)
 assert.equal(chosen.port, fixedPort)
 assert.equal(chosen.savedPort, fixedPort)
@@ -339,7 +318,7 @@ assert.equal(limited.maxKeyDevices, 3)
 assert.equal(limited.error, '')
 assert.equal((await post(limited, { action: 'deviceKick', id: 'bogus' })).error, 'input')
 assert.equal((await post(limited, { action: 'deviceKickAll' })).keyDeviceCount, 0)
-const next = await post(chosen, { action: 'config', autoStart: true, port: fixedPort, selection: 'local' })
+const next = await post(chosen, { action: 'config', autoStart: true, port: fixedPort })
 // Turning on auto-start records the choice without interrupting the running server.
 assert.equal(next.running, true)
 assert.equal(next.autoStart, true)
@@ -348,7 +327,7 @@ await cleanup()
 mount()
 const resumed = (await callControl({ headers: panel })).json
 assert.equal(resumed.running, true)
-assert.deepEqual(resumed.bound, ['127.0.0.1'])
+assert.deepEqual(resumed.bound, ['0.0.0.0'])
 assert.equal(resumed.port, fixedPort)
 assert.equal((await post(resumed, {action:'config', autoStart:false})).running, true)
 await cleanup()

@@ -2439,7 +2439,6 @@ window.__ModuleLoader__.load({
     const errors = {
       port: txt('端口已被占用，请换一个。', 'Port is already in use.'),
       input: txt('端口需为 1024 到 65535。', 'Use a port from 1024 to 65535.'),
-      network: txt('所选 IPv4 地址不可用。', 'Selected IPv4 address unavailable.'),
       busy: txt('操作进行中，请稍候。', 'Busy, try again.'),
       storage: txt('无法保存设置。', 'Could not save settings.'),
       action: txt('未知操作。', 'Unknown action.'),
@@ -2498,10 +2497,12 @@ window.__ModuleLoader__.load({
         h('p', { style: hint }, txt('只统计用固定密钥登录的设备，官方令牌登录不占名额。名额满时新登录会把最久未使用的设备挤下线。', 'Only key-based devices count; official-token sessions are unlimited. A new login signs the least recently used device out.')));
     }
 
-    function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions, selected, setChoice }) {
+    function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions }) {
+      const [draftChoice, setChoice] = useState(null);
       const [custom, setCustom] = useState('');
       const options = state.list || [];
-      const needsRestart = running && selected !== 'custom' && selected !== 'local' && !state.bound.includes(selected);
+      const primary = options[0]?.ip ?? 'local';
+      const selected = draftChoice ?? primary;
       const prefix = selected === 'custom' ? custom
         : `http://${selected === 'local' ? '127.0.0.1' : selected}`;
       const [image, setImage] = useState('');
@@ -2585,11 +2586,10 @@ window.__ModuleLoader__.load({
           h('span', { style: row },
             h('span', { style: mono }, state.key ? `${state.key.slice(0, 8)}…` : '—'),
             h(ActionButton, { disabled: busy, onClick: changeKey }, txt('更换密钥', 'New key')))),
-        needsRestart && h('p', { style: hint }, txt('请关闭再开启端口转发，以监听所选地址。', 'Restart forwarding to listen on the selected address.')),
         h('div', { style: { ...row, ...actions } },
-          h(ActionButton, { variant: 'primary', disabled: !running || needsRestart || busy || loading, onClick: () => run(false) },
+          h(ActionButton, { variant: 'primary', disabled: !running || busy || loading, onClick: () => run(false) },
             txt('复制登录链接', 'Copy login link')),
-          h(ActionButton, { disabled: !running || needsRestart || busy || loading, onClick: () => run(true) }, image ? txt('隐藏二维码', 'Hide QR') : txt('生成二维码', 'Generate QR'))),
+          h(ActionButton, { disabled: !running || busy || loading, onClick: () => run(true) }, image ? txt('隐藏二维码', 'Hide QR') : txt('生成二维码', 'Generate QR'))),
         image && h('img', {
           src: image, alt: txt('登录二维码', 'Login QR'),
           style: { width: 224, maxWidth: '100%', margin: 'auto', background: '#fff', imageRendering: 'pixelated' },
@@ -2602,7 +2602,6 @@ window.__ModuleLoader__.load({
       const [draftPort, setPort] = useState('');
       const [busy, setBusy] = useState(false);
       const [note, setNote] = useState('');
-      const [choice, setChoice] = useState(null);
 
       useEffect(() => { loadStatus().then(refreshOfficial); }, []);
 
@@ -2696,12 +2695,6 @@ window.__ModuleLoader__.load({
           h(ActionButton, { onClick: loadStatus }, txt('刷新状态', 'Refresh')));
       }
 
-      const primary = state.lanIp || 'local';
-      const saved = state.savedSelection;
-      const initial = running ? (state.bound.find(ip => ip !== '127.0.0.1') || 'local')
-        : saved === 'local' || state.list.some(item => item.ip === saved) ? saved : primary;
-      const selected = choice ?? initial;
-      const target = selected === 'custom' ? initial : selected;
 
       return h('section', { style: flush ? flushCard : card },
         h('div', { style: field },
@@ -2764,13 +2757,13 @@ window.__ModuleLoader__.load({
           h('span', { style: hint }, txt('端口转发', 'Port forwarding')),
           h(Switch, {
             label: txt('端口转发', 'Port forwarding'), checked: running, disabled: forwardLocked,
-            onToggle: () => running ? send('stop') : send('start', { port: forwardPort === '' ? 0 : Number(forwardPort), selection: target }),
+            onToggle: () => running ? send('stop') : send('start', { port: forwardPort === '' ? 0 : Number(forwardPort) }),
           })),
         !forwardEnabled && h('p', { style: hint }, txt('先打开上面的官方远程连接。', 'Turn on the official remote connection first.')),
+        h('p', { style: hint }, txt('转发监听所有 IPv4 网卡，包括公网网卡。地址前缀仅用于链接和二维码。', 'Forwarding listens on all IPv4 interfaces, including public ones. The prefix only affects links and QR codes.')),
         h('div', { style: dimmed(forwardEnabled) },
           h(PrefixPicker, {
             state, running, busy: busy || !forwardEnabled, note: setNote, port: forwardPort, setPort,
-            selected, setChoice,
             actions: dimmed(running),
             changeKey: async () => {
               if (busy) return;

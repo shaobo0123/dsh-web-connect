@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { homedir } from 'node:os'
-import { FORWARD_MARK, KEY_COOKIE, lanInterfaces, pickInterface, selectHosts, startListeners } from './forward.js'
+import { FORWARD_MARK, KEY_COOKIE, lanInterfaces, startListeners } from './forward.js'
 
 export const inject = ['webServer', 'connection', 'connection.authentication']
 export const name = 'web-connect'
@@ -29,16 +29,14 @@ export function registerControl(ctx, dir) {
   const panelKey = randomBytes(32).toString('hex')
   const configFile = join(dir, 'config.json')
 
-  let cfg = { port: 14040, autoStart: false, selection: 'auto', key: '', maxKeyDevices: 1 }
+  let cfg = { port: 14040, autoStart: false, key: '', maxKeyDevices: 1 }
   try {
     const stored = JSON.parse(readFileSync(configFile, 'utf8'))
     if (stored?.port === 0 || validPort(stored?.port)) cfg.port = stored.port
     if (typeof stored?.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(stored.key)) cfg.key = stored.key
     if (validMax(stored?.maxKeyDevices)) cfg.maxKeyDevices = stored.maxKeyDevices
-    if (typeof stored?.selection === 'string') {
-      cfg.selection = stored.selection
-      cfg.autoStart = stored.autoStart === true
-    }
+    // Require one explicit opt-in before widening a legacy address-specific bind.
+    cfg.autoStart = stored?.autoStart === true && stored.selection === undefined
   } catch {}
 
   const saveConfig = next => {
@@ -167,16 +165,14 @@ export function registerControl(ctx, dir) {
     return origin.origin
   }
 
-  const start = async (port, selection) => {
-    const list = lanInterfaces()
-    const lanHosts = selectHosts(list, selection)
-    const server = await startListeners({ target: upstreamTarget(), lanHosts, port, token: cfg.key, session })
+  const start = async port => {
+    const server = await startListeners({ target: upstreamTarget(), port, token: cfg.key, session })
     if (disposed) {
       await server.close()
       return 'closed'
     }
-    active = { ...server, selection }
-    return saveConfig({ port, selection, autoStart: true }) ? '' : 'storage'
+    active = server
+    return saveConfig({ port, autoStart: true }) ? '' : 'storage'
   }
 
   ctx.effect(() => {
@@ -188,21 +184,16 @@ export function registerControl(ctx, dir) {
         res.setHeader('Cache-Control', 'no-store')
         const send = (error = '') => {
           const list = lanInterfaces()
-          const primary = pickInterface(list)
           res.end(JSON.stringify({
             panelKey,
             autoStart: cfg.autoStart,
-            savedSelection: cfg.selection,
             startupError,
             port: active?.port ?? cfg.port,
             savedPort: cfg.port,
             nativePort: ctx.webServer.port,
             running: Boolean(active),
             bound: active?.bound || [],
-            lanUrl: active?.lanUrl || '',
             proxyUrl: active?.proxyUrl || ctx.webServer.getOrigin(),
-            lanIp: primary?.ip || '',
-            lanName: primary?.name || '',
             key: cfg.key,
             maxKeyDevices: cfg.maxKeyDevices,
             keyDeviceCount: session.count(),
@@ -239,11 +230,8 @@ export function registerControl(ctx, dir) {
               startupError = ''
               return send(saveConfig({ autoStart: false }) ? '' : 'storage')
             }
-            const selection = active?.selection ?? input.selection
             const port = active?.port ?? (input.port === 0 || validPort(input.port) ? input.port : cfg.port)
-            if (typeof selection !== 'string') return send('input')
-            if (!active) selectHosts(lanInterfaces(), selection)
-            return send(saveConfig({ autoStart: true, port, selection }) ? '' : 'storage')
+            return send(saveConfig({ autoStart: true, port }) ? '' : 'storage')
           }
           if (input.action === 'stop') {
             await stop()
@@ -268,7 +256,7 @@ export function registerControl(ctx, dir) {
             const current = active
             if (current) {
               await stop()
-              return send(await start(current.port, current.selection))
+              return send(await start(current.port))
             }
             return send()
           }
@@ -277,9 +265,9 @@ export function registerControl(ctx, dir) {
           const port = input.port === 0 ? 0 : Number(input.port)
           if (!(port === 0 || validPort(port))) return send('input')
           startupError = ''
-          return send(await start(port, input.selection ?? 'auto'))
+          return send(await start(port))
         } catch (error) {
-          return send(error.message === 'network' ? 'network' : error.code === 'EADDRINUSE' ? 'port'
+          return send(error.code === 'EADDRINUSE' ? 'port'
             : /^E[A-Z0-9_]+$/.test(error.code || '') ? error.code : 'failed')
         } finally {
           busy = false
@@ -294,9 +282,9 @@ export function registerControl(ctx, dir) {
             await new Promise(resolve => setTimeout(resolve, 200))
           }
         }
-        if (!disposed) startupError = await start(cfg.port, cfg.selection)
+        if (!disposed) startupError = await start(cfg.port)
       })().catch(error => {
-        startupError = error.code === 'EADDRINUSE' ? 'port' : error.message === 'network' ? 'network' : 'failed'
+        startupError = error.code === 'EADDRINUSE' ? 'port' : 'failed'
       }).finally(() => { busy = false })
     }
     return async () => {

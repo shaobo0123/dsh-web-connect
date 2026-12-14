@@ -15,19 +15,6 @@ export function lanInterfaces(adapters = os.networkInterfaces()) {
   return rows.filter((row, i) => rows.findIndex(other => other.ip === row.ip) === i)
 }
 
-/** Default to the first eligible IP, regardless of adapter name. */
-export function pickInterface(list) {
-  return list[0] || null
-}
-
-export function selectHosts(list, selection = 'auto') {
-  if (selection === 'local') return []
-  if (selection === 'auto') return [pickInterface(list)?.ip].filter(Boolean)
-  const hosts = list.filter(a => selection === 'all' || a.ip === selection).map(a => a.ip)
-  if (!hosts.length) throw Error('network')
-  return hosts
-}
-
 const PASS = /^(?:accept(?:-.*)?|content-type|content-length|user-agent|if-.*|range|cache-control|x-requested-with|upgrade|sec-.*)$/i
 
 /** Cookie the fixed key is exchanged for; the upstream verifies it like any credential. */
@@ -48,22 +35,14 @@ function deviceId(req) {
   return undefined
 }
 
-export async function startListeners({ target, lanHosts = [], port, token, session }) {
-  // Port 0 asks the OS for a free port; the bound value is reported back so the
-  // panel can show the address that actually exists.
-  const local = await startForward({ target, host: '127.0.0.1', port, token, session })
-  const servers = [local]
-  const close = () => Promise.all(servers.map(server => server.close()))
-  try {
-    for (const host of new Set(lanHosts)) servers.push(await startForward({ target, host, port: local.port, token, session }))
-    return {
-      port: local.port, proxyUrl: local.origin, lanUrl: servers[1] ? `${servers[1].origin}/` : '',
-      bound: servers.map(server => server.host), close,
-    }
-  } catch (error) {
-    await close()
-    throw error
-  }
+export async function startListeners({ target, port, token, session }) {
+  const server = await startForward({ target, host: '0.0.0.0', port, token, session })
+  return { port: server.port, proxyUrl: `http://127.0.0.1:${server.port}`, bound: [server.host], close: server.close }
+}
+
+// Only a local reverse proxy may supply a custom authority.
+export function validAuthority(address, port, authority) {
+  return Boolean(authority) && (address === '127.0.0.1' || authority === `${address}:${port}`)
 }
 
 /**
@@ -94,9 +73,9 @@ export function startForward({ target, host, port, token, session }) {
     if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) return false
     if (req.headers['sec-fetch-site'] === 'cross-site') return false
     const { host: authority, origin } = req.headers
-    if (!authority || (host !== '127.0.0.1' && authority !== `${host}:${server.address().port}`)) return false
+    if (!validAuthority(req.socket.localAddress, req.socket.localPort, authority)) return false
     if (!origin) return ['GET','HEAD'].includes(req.method) && !req.headers.upgrade
-    return origin === `http://${authority}` || (host === '127.0.0.1' && origin === `https://${authority}`)
+    return origin === `http://${authority}` || (req.socket.localAddress === '127.0.0.1' && origin === `https://${authority}`)
   }
 
   function outbound(req, upgrade) {
