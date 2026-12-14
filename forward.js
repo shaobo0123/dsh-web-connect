@@ -6,25 +6,24 @@ import { timingSafeEqual } from 'node:crypto'
 /** Marks a request that arrived through this forwarder, so local-only routes never treat it as loopback. */
 export const FORWARD_MARK = 'x-web-connect-forwarded'
 
-/** Show every assigned IPv4, but only allow private addresses for LAN listeners. */
+/** Enumerate assigned non-loopback IPv4 addresses, including VPN interfaces. */
 export function lanInterfaces(adapters = os.networkInterfaces()) {
   const rows = Object.entries(adapters).flatMap(([name, rows]) => (rows || [])
     .filter(a => a.family === 'IPv4' && !a.internal && isIPv4(a.address) && !a.address.startsWith('127.'))
-    .map(a => ({ ip: a.address, name,
-      private: /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address) })))
+    .map(a => ({ ip: a.address, name })))
     .sort((a, b) => a.ip.localeCompare(b.ip, 'en', { numeric: true }))
   return rows.filter((row, i) => rows.findIndex(other => other.ip === row.ip) === i)
 }
 
 /** Default to the first eligible IP, regardless of adapter name. */
 export function pickInterface(list) {
-  return list.find(a => a.private) || null
+  return list[0] || null
 }
 
 export function selectHosts(list, selection = 'auto') {
   if (selection === 'local') return []
   if (selection === 'auto') return [pickInterface(list)?.ip].filter(Boolean)
-  const hosts = list.filter(a => a.private && (selection === 'all' || a.ip === selection)).map(a => a.ip)
+  const hosts = list.filter(a => selection === 'all' || a.ip === selection).map(a => a.ip)
   if (!hosts.length) throw Error('network')
   return hosts
 }

@@ -2439,7 +2439,7 @@ window.__ModuleLoader__.load({
     const errors = {
       port: txt('端口已被占用，请换一个。', 'Port is already in use.'),
       input: txt('端口需为 1024 到 65535。', 'Use a port from 1024 to 65535.'),
-      network: txt('没有找到可用的局域网地址。', 'No LAN address found.'),
+      network: txt('所选 IPv4 地址不可用。', 'Selected IPv4 address unavailable.'),
       busy: txt('操作进行中，请稍候。', 'Busy, try again.'),
       storage: txt('无法保存设置。', 'Could not save settings.'),
       action: txt('未知操作。', 'Unknown action.'),
@@ -2498,17 +2498,10 @@ window.__ModuleLoader__.load({
         h('p', { style: hint }, txt('只统计用固定密钥登录的设备，官方令牌登录不占名额。名额满时新登录会把最久未使用的设备挤下线。', 'Only key-based devices count; official-token sessions are unlimited. A new login signs the least recently used device out.')));
     }
 
-    function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions }) {
-      const [draftChoice, setChoice] = useState(null);
+    function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions, selected, setChoice }) {
       const [custom, setCustom] = useState('');
       const options = state.list || [];
-      // The dropdown stores the address itself, so the default is the panel's
-      // primary address and the prefix is built from whatever is selected.
-      const bound = running && state.lanUrl ? new URL(state.lanUrl).hostname : '';
-      const known = [bound, state.lanIp].filter(Boolean);
-      const primary = known.find(ip => options.some(item => item.ip === ip))
-        ?? options[0]?.ip ?? 'local';
-      const selected = draftChoice ?? primary;
+      const needsRestart = running && selected !== 'custom' && selected !== 'local' && !state.bound.includes(selected);
       const prefix = selected === 'custom' ? custom
         : `http://${selected === 'local' ? '127.0.0.1' : selected}`;
       const [image, setImage] = useState('');
@@ -2592,10 +2585,11 @@ window.__ModuleLoader__.load({
           h('span', { style: row },
             h('span', { style: mono }, state.key ? `${state.key.slice(0, 8)}…` : '—'),
             h(ActionButton, { disabled: busy, onClick: changeKey }, txt('更换密钥', 'New key')))),
+        needsRestart && h('p', { style: hint }, txt('请关闭再开启端口转发，以监听所选地址。', 'Restart forwarding to listen on the selected address.')),
         h('div', { style: { ...row, ...actions } },
-          h(ActionButton, { variant: 'primary', disabled: !running || busy || loading, onClick: () => run(false) },
+          h(ActionButton, { variant: 'primary', disabled: !running || needsRestart || busy || loading, onClick: () => run(false) },
             txt('复制登录链接', 'Copy login link')),
-          h(ActionButton, { disabled: !running || busy || loading, onClick: () => run(true) }, image ? txt('隐藏二维码', 'Hide QR') : txt('生成二维码', 'Generate QR'))),
+          h(ActionButton, { disabled: !running || needsRestart || busy || loading, onClick: () => run(true) }, image ? txt('隐藏二维码', 'Hide QR') : txt('生成二维码', 'Generate QR'))),
         image && h('img', {
           src: image, alt: txt('登录二维码', 'Login QR'),
           style: { width: 224, maxWidth: '100%', margin: 'auto', background: '#fff', imageRendering: 'pixelated' },
@@ -2702,8 +2696,12 @@ window.__ModuleLoader__.load({
           h(ActionButton, { onClick: loadStatus }, txt('刷新状态', 'Refresh')));
       }
 
-      const selection = choice ?? (state.autoStart && state.savedSelection ? state.savedSelection : 'auto');
-      const target = selection === 'auto' ? (state.lanIp || 'local') : selection;
+      const primary = state.lanIp || 'local';
+      const saved = state.savedSelection;
+      const initial = running ? (state.bound.find(ip => ip !== '127.0.0.1') || 'local')
+        : saved === 'local' || state.list.some(item => item.ip === saved) ? saved : primary;
+      const selected = choice ?? initial;
+      const target = selected === 'custom' ? initial : selected;
 
       return h('section', { style: flush ? flushCard : card },
         h('div', { style: field },
@@ -2772,7 +2770,7 @@ window.__ModuleLoader__.load({
         h('div', { style: dimmed(forwardEnabled) },
           h(PrefixPicker, {
             state, running, busy: busy || !forwardEnabled, note: setNote, port: forwardPort, setPort,
-            dimActions: !running,
+            selected, setChoice,
             actions: dimmed(running),
             changeKey: async () => {
               if (busy) return;
