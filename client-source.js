@@ -37,7 +37,6 @@ window.__ModuleLoader__.load({
     let revision = 0;
     let pluginApi = null;
     let officialRow = null;
-    const signed = { official: true, forward: true };
     const listeners = new Set();
     const publish = () => { for (const run of listeners) run(); };
 
@@ -195,9 +194,11 @@ window.__ModuleLoader__.load({
 
     const errors = {
       port: txt('端口已被占用，请换一个。', 'Port is already in use.'),
+      stale: txt('转发状态已变化，请重新修改。', 'Forwarding changed. Edit the port again.'),
       input: txt('端口需为 1024 到 65535。', 'Use a port from 1024 to 65535.'),
       busy: txt('操作进行中，请稍候。', 'Busy, try again.'),
       storage: txt('无法保存设置。', 'Could not save settings.'),
+      invalidKey: txt('密钥格式不正确。', 'Invalid key format.'),
       action: txt('未知操作。', 'Unknown action.'),
       plugin: txt('无法切换官方插件，请在插件页操作。', 'Could not toggle the official plugin. Use the Plugins page.'),
     };
@@ -215,6 +216,32 @@ window.__ModuleLoader__.load({
       if (!key) throw Error('unavailable');
       base.searchParams.set('key', key);
       return base.href;
+    }
+
+    function KeySettings({ state, busy, send }) {
+      const [draft, setDraft] = useState('');
+      const [pending, setPending] = useState(null);
+      const valid = /^[A-Za-z0-9_-]{6,128}$/.test(draft);
+      const rules = txt('使用 6–128 位英文字母、数字、连字符或下划线。建议使用长随机密钥。', 'Use 6–128 letters (A–Z, a–z), digits, hyphens or underscores. A long random key is recommended.');
+      useEffect(() => { setDraft(''); setPending(null); }, [state.key]);
+      return h('div', { style: { display: 'grid', gap: 8, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
+        h('h4', { style: heading }, txt('固定密钥', 'Fixed key')),
+        h('label', { style: { ...hint, display: 'grid', gap: 6 } }, txt('自定义密钥', 'Custom key'),
+          h('input', { type: 'password', autoComplete: 'new-password', spellCheck: false, style: input,
+            value: draft, disabled: busy || pending !== null, placeholder: txt('输入新密钥', 'Enter a new key'),
+            'aria-invalid': !!draft && !valid, onChange: e => setDraft(e.target.value) })),
+        h('p', { style: hint, role: 'status' }, draft && draft === state.key ? txt('与当前密钥相同。', 'Already in use.')
+          : draft && !valid ? txt('格式不正确：', 'Invalid format: ') + rules : rules),
+        pending === null ? h('div', { style: row },
+          h(ActionButton, { variant: 'primary', disabled: busy || !valid || draft === state.key, onClick: () => setPending('custom') }, txt('保存自定义密钥', 'Save custom key')),
+          h(ActionButton, { disabled: busy, onClick: () => setPending('random') }, txt('随机生成', 'Generate random key')))
+        : h('div', { style: row },
+          h('p', { style: hint, role: 'alert' }, txt('更换后旧链接和二维码将失效，所有密钥设备将断开。', 'Old links and QR codes will stop working and all key devices will disconnect.')),
+          h(ActionButton, { disabled: busy, onClick: () => {
+            send(pending === 'custom' ? 'setKey' : 'key', pending === 'custom' ? { value: draft } : {});
+            setPending(null);
+          } }, pending === 'custom' ? txt('确认保存', 'Confirm save') : txt('确认随机生成', 'Confirm generation')),
+          h(ActionButton, { disabled: busy, onClick: () => setPending(null) }, txt('取消', 'Cancel'))));
     }
 
     function DeviceManager({ state, busy, busyAction }) {
@@ -240,7 +267,7 @@ window.__ModuleLoader__.load({
             }, txt('应用', 'Apply')))),
         h('p', { style: hint }, txt(`当前 ${count} / ${max} 台密钥设备。`, `${count} / ${max} key devices.`)),
         devices.length > 0 && h('div', { style: { display: 'grid', gap: 6, minWidth: 0 } },
-          ...devices.map(d => h('div', { style: { ...row, gap: 8, minWidth: 0 } },
+          ...devices.map(d => h('div', { key: d.id, style: { ...row, gap: 8, minWidth: 0 } },
             h('span', { style: { ...hint, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
               `${d.name || 'Device'}${d.ip ? ' · ' + d.ip : ''}`),
             h(ActionButton, {
@@ -254,7 +281,7 @@ window.__ModuleLoader__.load({
         h('p', { style: hint }, txt('只统计用固定密钥登录的设备，官方令牌登录不占名额。名额满时新登录会把最久未使用的设备挤下线。', 'Only key-based devices count; official-token sessions are unlimited. A new login signs the least recently used device out.')));
     }
 
-    function PrefixPicker({ state, running, busy, note, port, setPort, changeKey, actions }) {
+    function PrefixPicker({ state, running, busy, note }) {
       const [draftChoice, setChoice] = useState(null);
       const [custom, setCustom] = useState('');
       const options = state.list || [];
@@ -263,6 +290,7 @@ window.__ModuleLoader__.load({
       const prefix = selected === 'custom' ? custom
         : `http://${selected === 'local' ? '127.0.0.1' : selected}`;
       const [image, setImage] = useState('');
+      const [withKey, setWithKey] = useState(false);
       const [loading, setLoading] = useState(false);
       const token = useRef(0);
 
@@ -270,11 +298,10 @@ window.__ModuleLoader__.load({
         token.current++;
         setLoading(false);
         setImage('');
-        note('');
       }
 
       useEffect(() => () => { token.current++; }, []);
-      useEffect(() => { reset(); }, [running, prefix, busy]);
+      useEffect(() => { reset(); }, [running, prefix, busy, state.key]);
       useEffect(() => {
         if (!image) return;
         const timer = setTimeout(() => setImage(''), 60000);
@@ -293,7 +320,7 @@ window.__ModuleLoader__.load({
         note('');
         setLoading(true);
         try {
-          const link = forwardLink(base, state.key);
+          const link = withKey ? forwardLink(base, state.key) : base.href;
           if (id !== token.current) return;
           if (showQr) {
             const code = localQR(0, 'M');
@@ -303,7 +330,7 @@ window.__ModuleLoader__.load({
           } else {
             await navigator.clipboard.writeText(link);
             if (id !== token.current) return;
-            note(txt('已复制登录链接。', 'Login link copied.'));
+            note(withKey ? txt('已复制免登录链接。', 'Signed link copied.') : txt('已复制不含密钥的访问地址。', 'Address copied without a key.'));
           }
         } catch {
           if (id === token.current) note(txt('生成失败，请检查固定密钥和剪贴板权限。', 'Could not build the link.'));
@@ -313,8 +340,8 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { style: { display: 'grid', gap: 10, minWidth: 0 } },
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 88px', gap: 10, minWidth: 0 } },
-          h('label', { style: { ...hint, display: 'grid', gap: 6, minWidth: 0 } }, txt('地址前缀', 'URL prefix'),
+        h('div', { style: { display: 'grid', gap: 6, minWidth: 0, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
+          h('label', { style: { ...hint, display: 'grid', gap: 6, minWidth: 0 } }, txt('自定义前缀', 'Custom URL prefix'),
             h('select', {
               value: selected, disabled: busy,
               style: { ...input, color: 'var(--dsw-alias-label-primary, CanvasText)' },
@@ -323,73 +350,81 @@ window.__ModuleLoader__.load({
               options.map(({ ip, name }) => h('option', { key: ip, value: ip },
                 name ? `${ip}（${name}）` : ip)),
               h('option', { value: 'local' }, txt('127.0.0.1（本机）', '127.0.0.1 (local)')),
-              h('option', { value: 'custom' }, txt('自定义', 'Custom')))),
-          h('label', { style: { ...hint, display: 'grid', gap: 6, minWidth: 0 } }, txt('转发端口', 'Forward port'),
-            h('input', {
-              type: 'text', inputMode: 'numeric', value: port, maxLength: 5,
-              placeholder: txt('随机', 'Random'), disabled: running || busy,
-              title: running ? txt('关闭后可修改。', 'Stop to change.') : txt('留空表示随机分配。', 'Leave empty for a random port.'),
-              style: input,
-              onChange: e => { if (/^\d*$/.test(e.target.value)) setPort(e.target.value); },
-            }))),
+              h('option', { value: 'custom' }, txt('手动输入', 'Enter manually')))),
+          h('p', { style: hint }, selected === 'custom'
+            ? txt('仅用于登录链接和二维码。如需端口，请在前缀中填写。', 'For links and QR codes only. Include the port if needed.')
+            : txt('仅用于登录链接和二维码，不改变监听地址。', 'Only affects links and QR codes, not the listening address.'))),
         selected === 'custom' && h('input', {
-          type: 'text', 'aria-label': txt('自定义前缀', 'Custom URL prefix'),
+          type: 'text', 'aria-label': txt('手动输入前缀', 'Enter URL prefix'),
           placeholder: 'https://dsh.example.com/', style: input,
           autoComplete: 'off', spellCheck: false, maxLength: 512, value: custom,
           onChange: e => { reset(); setCustom(e.target.value); },
         }),
-        h('div', { style: { ...field, ...actions } },
-          h('span', { style: hint }, txt('固定密钥', 'Fixed key')),
-          h('span', { style: row },
-            h('span', { style: mono }, state.key ? `${state.key.slice(0, 8)}…` : '—'),
-            h(ActionButton, { disabled: busy, onClick: changeKey }, txt('更换密钥', 'New key')))),
-        h('div', { style: { ...row, ...actions } },
+        h('label', { style: { ...row, ...hint } },
+          h('input', { type: 'checkbox', checked: withKey, disabled: busy, onChange: e => { reset(); note(''); setWithKey(e.target.checked); } }),
+          txt('链接和二维码携带密钥', 'Include key in link and QR code')),
+        h('div', { style: row },
           h(ActionButton, { variant: 'primary', disabled: !running || busy || loading, onClick: () => run(false) },
-            txt('复制登录链接', 'Copy login link')),
+            withKey ? txt('复制免登录链接', 'Copy signed link') : txt('复制访问地址', 'Copy address')),
           h(ActionButton, { disabled: !running || busy || loading, onClick: () => run(true) }, image ? txt('隐藏二维码', 'Hide QR') : txt('生成二维码', 'Generate QR'))),
         image && h('img', {
           src: image, alt: txt('登录二维码', 'Login QR'),
           style: { width: 224, maxWidth: '100%', margin: 'auto', background: '#fff', imageRendering: 'pixelated' },
         }),
-        h('p', { style: hint }, txt('链接与二维码含固定密钥，重启后仍有效，请勿分享。', 'Links and QR codes carry a reusable key. Keep them private.')));
+        h('p', { style: hint }, withKey ? txt('链接与二维码含固定密钥，重启后仍有效，请勿分享。', 'Links and QR codes carry a reusable key. Keep them private.')
+          : txt('首次访问时输入固定密钥，或选择官方登录和设备配对。', 'Enter the fixed key on first visit, or use native sign-in and pairing.')));
     }
 
     function Panel({ flush = false }) {
       const state = useStatus();
-      const [draftPort, setPort] = useState('');
+      const [draftPort, setPort] = useState(null);
       const [busy, setBusy] = useState(false);
       const [note, setNote] = useState('');
+      const [editingPort, setEditingPort] = useState(false);
 
       useEffect(() => { loadStatus().then(refreshOfficial); }, []);
 
       const running = Boolean(state?.running);
       const nativePort = state?.nativePort ?? '—';
       const savedText = state?.savedPort ? String(state.savedPort) : '';
-      const forwardPort = running ? String(state.port) : draftPort || savedText;
+      const forwardPort = draftPort ?? (running ? String(state.port) : savedText);
       const officialOn = officialRow ? officialRow.enabled : Boolean(globalThis.__webConnectRemote);
       const canToggleOfficial = Boolean(officialRow && pluginApi?.setPluginEnabled);
-      const forwardEnabled = officialOn;
-      const forwardLocked = busy || !forwardEnabled;
-      const dimmed = enabled => ({
-        opacity: enabled ? 1 : 0.45,
-        pointerEvents: enabled ? 'auto' : 'none',
-      });
+      const enabled = officialOn || running;
+      const forwarding = running || editingPort || state?.preferForward;
+
+      async function startForwarding(restore = false) {
+        const port = restore ? state.savedPort : forwardPort === '' ? 0 : Number(forwardPort);
+        const result = await post('start', { port });
+        if (result.error) return setNote(errors[result.error] || txt('转发启动失败。', 'Could not start forwarding.'));
+        setEditingPort(false);
+        setPort(null);
+      }
 
       async function toggleOfficial() {
         if (!canToggleOfficial || busy) return;
         setBusy(true);
         setNote('');
         try {
-          const turningOff = officialRow.enabled;
-          const result = await pluginApi.setPluginEnabled(officialRow.entryId, !turningOff);
-          if (turningOff && running) {
-            try { await post('stop'); } catch {}
+          const turningOff = enabled;
+          if (turningOff && (running || state.autoStart)) {
+            const stopped = await post('stop', { rememberMode: true });
+            if (stopped.error) return setNote(errors[stopped.error] || errors.plugin);
           }
+          setEditingPort(false);
+          setPort(null);
+          if (turningOff && !officialOn) return;
+          const result = await pluginApi.setPluginEnabled(officialRow.entryId, !turningOff);
           await refreshOfficial();
           if (!result?.ok) setNote(errors.plugin);
           else if (result.value?.application === 'restart-required') {
+            if (!turningOff && state.preferForward) {
+              const saved = await post('config', { autoStart: true, port: state.savedPort });
+              if (saved.error) return setNote(errors[saved.error] || errors.plugin);
+            }
             setNote(txt('已保存，重启 DSH 后生效。', 'Saved. Takes effect after a DSH restart.'));
           } else if (result.value?.application === 'failed') setNote(errors.plugin);
+          else if (!turningOff && state.preferForward && officialRow?.enabled) await startForwarding(true);
         } catch {
           setNote(errors.plugin);
         } finally {
@@ -430,15 +465,20 @@ window.__ModuleLoader__.load({
 
       async function send(action, extra) {
         if (busy) return;
-        if (action === 'start' && !officialOn && officialRow) {
-          return setNote(txt('先打开官方远程连接。', 'Turn on the official remote connection first.'));
-        }
+        if ((action === 'start' || action === 'changePort') && forwardPort !== ''
+          && (Number(forwardPort) < 1024 || Number(forwardPort) > 65535)) return setNote(errors.input);
         setBusy(true);
         setNote('');
         try {
+          if (action === 'start') {
+            setEditingPort(true);
+            await startForwarding();
+            return;
+          }
           const value = await post(action, extra);
-          if (!value.error) { if (!['config', 'deviceLimit', 'deviceKick', 'deviceKickAll'].includes(action)) setPort(''); }
-          else setNote(errors[value.error] || txt('操作失败。', 'Failed.'));
+          if (value.error) setNote(errors[value.error] || txt('操作失败。', 'Failed.'));
+          else if (action === 'key' || action === 'setKey') setNote(txt('已更新密钥，请重新复制登录链接或生成二维码。', 'Key updated. Copy a new link or generate a new QR code.'));
+          else if (action === 'stop' || action === 'changePort') { setEditingPort(false); setPort(null); }
         } catch {
           setNote(txt('状态未知，请刷新。', 'Unknown state. Refresh.'));
         } finally {
@@ -452,16 +492,12 @@ window.__ModuleLoader__.load({
           h(ActionButton, { onClick: loadStatus }, txt('刷新状态', 'Refresh')));
       }
 
-
       return h('section', { style: flush ? flushCard : card },
         h('div', { style: field },
           h('h3', { style: heading }, txt('远程 Web 访问', 'Remote Web access')),
-          h('span', { style: hint }, officialOn || running ? txt('已开启', 'On') : txt('已关闭', 'Off'))),
-        h('div', { style: field },
-          h('span', { style: hint }, txt('DSH 官方远程连接', 'Official remote connection')),
           h(Switch, {
-            label: txt('DSH 官方远程连接', 'Official remote connection'),
-            checked: officialOn, disabled: busy || !canToggleOfficial,
+            label: txt('远程 Web 访问', 'Remote Web access'),
+            checked: enabled, disabled: busy || !canToggleOfficial,
             onToggle: toggleOfficial,
           })),
         !canToggleOfficial && h('p', { style: hint }, txt('当前环境无法切换官方插件。', 'This environment cannot toggle the official plugin.')),
@@ -492,53 +528,43 @@ window.__ModuleLoader__.load({
                     : txt('该请求已失效。', 'That request is no longer available.'));
                 },
               }, txt('拒绝', 'Deny')))))),
-        h('div', { style: { display: 'grid', gap: 8, minWidth: 0, ...dimmed(officialOn) } },
-          h('div', { style: field },
+        enabled && h('div', { style: { display: 'grid', gap: 12, minWidth: 0 } },
+          h('label', { style: field },
+            h('span', { style: hint }, txt('连接方式', 'Connection mode')),
+            h('select', {
+              style: { ...input, width: 'auto', maxWidth: '100%' }, disabled: busy || (running && editingPort),
+              value: forwarding ? 'lan' : 'local',
+              onChange: e => send(e.target.value === 'lan' ? 'start' : 'stop'),
+            }, h('option', { value: 'lan' }, txt('局域网访问', 'LAN access')),
+               h('option', { value: 'local' }, txt('仅本机访问', 'Local only')))),
+          forwarding && h('p', { style: hint }, txt('转发监听所有 IPv4 网卡，包括公网网卡。地址前缀仅用于链接和二维码。', 'Forwarding listens on all IPv4 interfaces, including public ones. The prefix only affects links and QR codes.')),
+          !forwarding && h('div', { style: field },
             h('span', { style: hint }, txt('官方端口', 'Native port')),
             h('span', { style: mono }, String(nativePort))),
-          h('div', { style: field },
-            h('span', { style: hint }, txt('携带令牌打开（每次启动随机生成）', 'Open with token (new on every launch)')),
-            h(Switch, {
-              label: txt('携带令牌打开（每次启动随机生成）', 'Open with token (new on every launch)'),
-              checked: signed.official, disabled: busy,
-              onToggle: () => { signed.official = !signed.official; publish(); },
-            })),
-          h('div', { style: row },
-            h(ActionButton, {
-              variant: 'primary',
-              disabled: !Number.isInteger(state?.nativePort) || busy,
-              onClick: () => openNative(signed.official),
-            }, txt('打开本地页面', 'Open local page')))),
-        h('div', { style: { height: 0, borderTop: '1px solid var(--dsw-alias-border-l2)' } }),
-        h('div', { style: { ...field, ...dimmed(forwardEnabled) } },
-          h('span', { style: hint }, txt('端口转发', 'Port forwarding')),
-          h(Switch, {
-            label: txt('端口转发', 'Port forwarding'), checked: running, disabled: forwardLocked,
-            onToggle: () => running ? send('stop') : send('start', { port: forwardPort === '' ? 0 : Number(forwardPort) }),
-          })),
-        !forwardEnabled && h('p', { style: hint }, txt('先打开上面的官方远程连接。', 'Turn on the official remote connection first.')),
-        h('p', { style: hint }, txt('转发监听所有 IPv4 网卡，包括公网网卡。地址前缀仅用于链接和二维码。', 'Forwarding listens on all IPv4 interfaces, including public ones. The prefix only affects links and QR codes.')),
-        h('div', { style: dimmed(forwardEnabled) },
-          h(PrefixPicker, {
-            state, running, busy: busy || !forwardEnabled, note: setNote, port: forwardPort, setPort,
-            actions: dimmed(running),
-            changeKey: async () => {
-              if (busy) return;
-              setBusy(true);
-              setNote('');
-              try {
-                const next = await post('key');
-                setNote(next.error ? errors[next.error] : txt('已更换固定密钥，旧链接失效。', 'Key replaced; old links stop working.'));
-              } catch {
-                setNote(txt('状态未知，请刷新。', 'Unknown state. Refresh.'));
-              } finally {
-                setBusy(false);
-              }
-            },
-          })),
-        state.startupError && !note && h('p', { style: hint, role: 'alert' }, txt('自动开启失败，请检查转发端口。', 'Auto-start failed. Check the forward port.')),
-        h(DeviceManager, { state, busy, busyAction: send }),
-        note && h('p', { style: hint, role: 'status' }, note));
+          forwarding && h('div', { style: field },
+            h('span', { style: hint }, txt('转发端口', 'Forward port')),
+            h('div', { style: row },
+              running && !editingPort ? h('span', { style: mono }, forwardPort) : h('input', {
+                type: 'text', inputMode: 'numeric', value: forwardPort, maxLength: 5,
+                'aria-label': txt('转发端口', 'Forward port'), placeholder: txt('随机', 'Random'),
+                disabled: busy, style: { ...input, width: 88 },
+                onChange: e => { if (/^\d*$/.test(e.target.value)) setPort(e.target.value); },
+              }),
+              !running ? h(ActionButton, { disabled: busy, onClick: () => send('start') }, txt('启动转发', 'Start forwarding'))
+                : !editingPort ? h(ActionButton, { disabled: busy, onClick: () => { setNote(''); setPort(savedText); setEditingPort(true); } }, txt('修改', 'Edit'))
+                : h(ActionButton, { variant: 'primary', disabled: busy, onClick: () => send('changePort', { port: Number(forwardPort), currentPort: state.port }) }, txt('保存', 'Save')),
+              running && editingPort && h(ActionButton, { disabled: busy, onClick: () => { setNote(''); setPort(null); setEditingPort(false); } }, txt('取消', 'Cancel')))),
+          running && editingPort && h('p', { style: hint }, txt('填写 1024–65535，留空随机分配。切换端口后设备需重新连接。', 'Use 1024–65535 or leave blank for a random port. Devices must reconnect after the port changes.')),
+          forwarding && !running && h('p', { style: hint }, txt('转发未启动。端口留空可随机分配。', 'Forwarding is off. Leave the port blank for a random port.')),
+          !forwarding && h('div', { style: row },
+            h(ActionButton, { disabled: !Number.isInteger(state.nativePort) || busy, onClick: () => openNative(false) }, txt('打开本地页面', 'Open local page')),
+            h(ActionButton, { variant: 'primary', disabled: !Number.isInteger(state.nativePort) || busy || !globalThis.__webConnectRemote?.loginUrl, onClick: () => openNative(true) }, txt('免登录打开', 'Open signed in'))),
+          running && h(PrefixPicker, { state, running, busy, note: setNote })),
+        state.startupError && !note && h('p', { style: hint, role: 'alert' }, errors[state.startupError] || txt('转发启动失败，请重试。', 'Forwarding failed. Try again.')),
+        flush ? h('p', { style: hint }, txt('在「设置 → 远程 Web 访问」管理密钥和设备。', 'Manage keys and devices in Settings → Remote Web access.'))
+          : h(KeySettings, { state, busy, send }),
+        note && h('p', { style: hint, role: 'status' }, note),
+        !flush && h(DeviceManager, { state, busy, busyAction: send }));
     }
 
     function PhoneIcon() {
@@ -640,10 +666,12 @@ window.__ModuleLoader__.load({
           });
           ctx.inject(['remote.remoteConnection'], scope => {
             globalThis.__webConnectRemote = scope.remote.remoteConnection;
+            publish();
             pollPairing();
             scope.effect(() => () => {
               stopPairing();
               globalThis.__webConnectRemote = null;
+              publish();
             });
           });
         }

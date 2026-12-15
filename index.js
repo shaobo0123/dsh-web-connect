@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { homedir } from 'node:os'
 import { FORWARD_MARK, KEY_COOKIE, lanInterfaces, startListeners } from './forward.js'
 
-export const inject = ['webServer', 'connection', 'connection.authentication']
+export const inject = ['webServer', 'connection', 'connection.authentication', 'credentials']
 export const name = 'web-connect'
 export const path = '/_web_connect_control'
 
@@ -17,6 +17,9 @@ function writeAtomic(dir, file, value) {
 
 const validPort = value => Number.isInteger(value) && value >= 1024 && value <= 65535
 const validMax = value => Number.isInteger(value) && value >= 1 && value <= 50
+const validKey = value => typeof value === 'string' && /^[A-Za-z0-9_-]{6,128}$/.test(value)
+const keyRecord = `${name}/fixed-key`
+const generateKey = () => randomBytes(32).toString('base64url')
 
 export function apply(ctx) {
   const base = process.platform === 'darwin'
@@ -25,18 +28,21 @@ export function apply(ctx) {
   return registerControl(ctx, join(base, 'DSH-WebConnect'))
 }
 
-export function registerControl(ctx, dir) {
+export async function registerControl(ctx, dir) {
   const panelKey = randomBytes(32).toString('hex')
   const configFile = join(dir, 'config.json')
 
-  let cfg = { port: 14040, autoStart: false, key: '', maxKeyDevices: 1 }
+  let cfg = { port: 14040, autoStart: false, preferForward: false, maxKeyDevices: 1 }
+  let legacyKey
   try {
     const stored = JSON.parse(readFileSync(configFile, 'utf8'))
     if (stored?.port === 0 || validPort(stored?.port)) cfg.port = stored.port
-    if (typeof stored?.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(stored.key)) cfg.key = stored.key
+    if (typeof stored?.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(stored.key)) legacyKey = stored.key
     if (validMax(stored?.maxKeyDevices)) cfg.maxKeyDevices = stored.maxKeyDevices
-    // Require one explicit opt-in before widening a legacy address-specific bind.
-    cfg.autoStart = stored?.autoStart === true && stored.selection === undefined
+    // Widen an old address-specific bind only after an explicit start, as v2.3.3 requires.
+    const legacyBind = typeof stored?.selection === 'string'
+    cfg.autoStart = !legacyBind && stored?.autoStart === true
+    cfg.preferForward = stored?.preferForward === true || cfg.autoStart || (legacyBind && stored?.autoStart === true)
   } catch {}
 
   const saveConfig = next => {
@@ -50,7 +56,12 @@ export function registerControl(ctx, dir) {
     }
   }
 
-  if (!cfg.key) saveConfig({ key: randomBytes(32).toString('base64url') })
+  // Migrate only after the credential store has durably accepted the old key.
+  const record = await ctx.credentials.modifyRecord(keyRecord, async current =>
+    current ? undefined : { kind: 'api-key', key: legacyKey ?? generateKey() })
+  if (!validKey(record?.key)) throw Error('Invalid Web Connect credential')
+  let fixedKey = record.key
+  if (legacyKey && !saveConfig({})) throw Error('Cannot migrate Web Connect configuration')
 
   // Only devices that redeemed the shared key are counted. When a new device
   // signs in and the pool is full, the least recently active device is signed
@@ -165,14 +176,21 @@ export function registerControl(ctx, dir) {
     return origin.origin
   }
 
-  const start = async port => {
-    const server = await startListeners({ target: upstreamTarget(), port, token: cfg.key, session })
+  const start = async (port, persist = true) => {
+    const server = await startListeners({ target: upstreamTarget(), port, token: fixedKey, session })
     if (disposed) {
       await server.close()
       return 'closed'
     }
+    if (persist && !saveConfig({ port, autoStart: true, preferForward: true })) {
+      await server.close()
+      return 'storage'
+    }
+    // Keep the current listener until the replacement is bound and saved.
+    const previous = active
     active = server
-    return saveConfig({ port, autoStart: true }) ? '' : 'storage'
+    await previous?.close()
+    return ''
   }
 
   ctx.effect(() => {
@@ -187,6 +205,7 @@ export function registerControl(ctx, dir) {
           res.end(JSON.stringify({
             panelKey,
             autoStart: cfg.autoStart,
+            preferForward: cfg.preferForward,
             startupError,
             port: active?.port ?? cfg.port,
             savedPort: cfg.port,
@@ -194,7 +213,7 @@ export function registerControl(ctx, dir) {
             running: Boolean(active),
             bound: active?.bound || [],
             proxyUrl: active?.proxyUrl || ctx.webServer.getOrigin(),
-            key: cfg.key,
+            key: fixedKey,
             maxKeyDevices: cfg.maxKeyDevices,
             keyDeviceCount: session.count(),
             devices: session.list(),
@@ -231,11 +250,13 @@ export function registerControl(ctx, dir) {
               return send(saveConfig({ autoStart: false }) ? '' : 'storage')
             }
             const port = active?.port ?? (input.port === 0 || validPort(input.port) ? input.port : cfg.port)
-            return send(saveConfig({ autoStart: true, port }) ? '' : 'storage')
+            return send(saveConfig({ autoStart: true, preferForward: true, port }) ? '' : 'storage')
           }
           if (input.action === 'stop') {
             await stop()
-            return send(saveConfig({ autoStart: false }) ? '' : 'storage')
+            startupError = ''
+            const preferForward = input.rememberMode === true && cfg.preferForward
+            return send(saveConfig({ autoStart: false, preferForward }) ? '' : 'storage')
           }
           if (input.action === 'deviceLimit') {
             if (!validMax(input.value)) return send('input')
@@ -249,16 +270,27 @@ export function registerControl(ctx, dir) {
             session.kickAll()
             return send()
           }
-          if (input.action === 'key') {
-            const key = randomBytes(32).toString('base64url')
-            if (!saveConfig({ key })) return send('storage')
+          if (input.action === 'key' || input.action === 'setKey') {
+            const key = input.action === 'key' ? generateKey() : input.value
+            if (!validKey(key)) return send('invalidKey')
+            if (key === fixedKey) return send()
+            try {
+              await ctx.credentials.modifyRecord(keyRecord, async () => ({ kind: 'api-key', key }))
+            } catch { return send('storage') }
+            fixedKey = key
             session.kickAll()
             const current = active
             if (current) {
               await stop()
-              return send(await start(current.port))
+              return send(await start(current.port, false))
             }
             return send()
+          }
+          if (input.action === 'changePort') {
+            if (!active || active.port !== input.currentPort) return send('stale')
+            if (input.port !== 0 && !validPort(input.port)) return send('input')
+            if (input.port === active.port) return send(saveConfig({ port: input.port }) ? '' : 'storage')
+            return send(await start(input.port))
           }
           if (input.action !== 'start') return send('action')
           if (active) return send('busy')
@@ -300,7 +332,7 @@ export function registerControl(ctx, dir) {
       const raw = request.headers instanceof Headers
         ? request.headers.get('cookie')
         : request.headers.cookie
-      if (typeof raw !== 'string' || !cfg.key) return undefined
+      if (typeof raw !== 'string') return undefined
       let value
       for (const part of raw.split(';')) {
         const at = part.indexOf('=')
@@ -308,8 +340,8 @@ export function registerControl(ctx, dir) {
         if (value !== undefined) return undefined
         value = part.slice(at + 1).trim()
       }
-      if (!value || value.length !== cfg.key.length) return undefined
-      if (!timingSafeEqual(Buffer.from(value), Buffer.from(cfg.key))) return undefined
+      if (!value || Buffer.byteLength(value) !== fixedKey.length) return undefined
+      if (!timingSafeEqual(Buffer.from(value), Buffer.from(fixedKey))) return undefined
       peer ??= ctx.connection.createPeer({ principal: { kind: 'owner' } })
       return peer
     },
